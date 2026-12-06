@@ -840,21 +840,28 @@ public class ZoomableNetworkMapControl : Control
         lastPointerPos = pos;
         var worldPos = ScreenToWorld(pos);
 
+        var point = e.GetCurrentPoint(this);
+        var isRightClick = point.Properties.IsRightButtonPressed;
+
         var hit = HitTestNode(worldPos);
         if (hit != null)
         {
             SelectedNode = hit.Value.Node;
             NodeSelected?.Invoke(hit.Value.Node);
-            draggingNodeKey = hit.Value.Key;
-            e.Pointer.Capture(this);
 
-            if (e.ClickCount >= 2)
+            if (!isRightClick)
             {
-                draggingNodeKey = null;
-                NodeDoubleClicked?.Invoke(hit.Value.Node);
+                draggingNodeKey = hit.Value.Key;
+                e.Pointer.Capture(this);
+
+                if (e.ClickCount >= 2)
+                {
+                    draggingNodeKey = null;
+                    NodeDoubleClicked?.Invoke(hit.Value.Node);
+                }
             }
         }
-        else
+        else if (!isRightClick)
         {
             SelectedNode = null;
             NodeSelected?.Invoke(null);

@@ -142,6 +142,56 @@ public class WebRtcAndTrysteroSignalingTests
     }
 
     [Fact]
+    public async Task ConnectToPeerAutomaticallyChoosesLanTcpOrNatTraversalTransport()
+    {
+        // Case 1: Peer discovered on LAN -> ConnectToPeerAsync chooses direct local TCP automatically
+        using var lanA = new TestNodeHarness("AutoLanA", networkName: "AutoTransportNet");
+        using var lanB = new TestNodeHarness("AutoLanB", networkName: "AutoTransportNet");
+        TestNodeHarness.MutualTrust(lanA, lanB, allowAutoConnect: false);
+
+        var beacon = lanB.Core.LanDiscovery.CreateSignedBeacon(lanB.Network, lanB.Core.TcpListener.LocalPort);
+        lanA.Core.LanDiscovery.ProcessBeaconBytes(
+            Encoding.UTF8.GetBytes(Meshwork.Common.Serialization.Json.Serialize(beacon)),
+            IPAddress.Loopback);
+
+        var lanTarget = new Node(lanA.Network, lanB.Core.MyNodeID) { NickName = "AutoLanB" };
+        var lanStatus = await lanA.Network.ConnectToPeerAsync(lanTarget);
+        Assert.Contains("local network", lanStatus, StringComparison.OrdinalIgnoreCase);
+
+        await TestNodeHarness.WaitUntilAsync(
+            () => TestNodeHarness.IsE2EReady(lanA.Network, lanB.Core.MyNodeID),
+            timeoutMs: 10000,
+            timeoutMessage: "Auto LAN TCP connection did not become ready.");
+
+        // Calling ConnectToPeerAsync again on an already-connected peer is a clean no-op
+        var alreadyStatus = await lanA.Network.ConnectToPeerAsync(lanA.Network.GetNode(lanB.Core.MyNodeID));
+        Assert.Contains("Already directly connected", alreadyStatus, StringComparison.OrdinalIgnoreCase);
+
+        // Case 2: Peer has no LAN/TCP destination -> ConnectToPeerAsync automatically falls back to P2P DataChannel
+        using var natA = new TestNodeHarness("AutoNatA", "AutoNatNet", new SipSorceryWebRtcAdapter(IPAddress.Loopback));
+        using var natB = new TestNodeHarness("AutoNatB", "AutoNatNet", new SipSorceryWebRtcAdapter(IPAddress.Loopback));
+        TestNodeHarness.MutualTrust(natA, natB, allowAutoConnect: false);
+        natA.Core.SignalingService.IceServers = Array.Empty<string>();
+        natB.Core.SignalingService.IceServers = Array.Empty<string>();
+
+        var hub = new InMemorySignalingHub();
+        natA.Core.SignalingService.AddRelay(new InMemorySignalingRelay(hub, "auto-hub-a"));
+        natB.Core.SignalingService.AddRelay(new InMemorySignalingRelay(hub, "auto-hub-b"));
+        await natB.Core.SignalingService.StartAsync();
+        await natB.Core.SignalingService.RegisterNetworkAsync(natB.Network);
+
+        var natTarget = new Node(natA.Network, natB.Core.MyNodeID) { NickName = "AutoNatB" };
+        var natStatus = await natA.Network.ConnectToPeerAsync(natTarget);
+        Assert.Contains("Connecting to AutoNatB", natStatus, StringComparison.OrdinalIgnoreCase);
+
+        await TestNodeHarness.WaitUntilAsync(
+            () => TestNodeHarness.IsE2EReady(natA.Network, natB.Core.MyNodeID) &&
+                  TestNodeHarness.IsE2EReady(natB.Network, natA.Core.MyNodeID),
+            timeoutMs: 15000,
+            timeoutMessage: "Auto P2P fallback connection did not become ready.");
+    }
+
+    [Fact]
     public void Bip340SchnorrAndNostrNip01EventSigningVerifyCorrectly()
     {
         var privKey = Bip340Schnorr.GeneratePrivateKey();

@@ -261,7 +261,16 @@
                         <Grid Grid.Column="0">
                             <controls:ZoomableNetworkMapControl x:Name="NetworkMap"
                                                                 MeshCore="{Binding MeshCore}"
-                                                                SelectedNode="{Binding SelectedMapNode, Mode=TwoWay}" />
+                                                                SelectedNode="{Binding SelectedMapNode, Mode=TwoWay}">
+                                <controls:ZoomableNetworkMapControl.ContextMenu>
+                                    <ContextMenu>
+                                        <MenuItem Header="Send Message" Command="{Binding OpenDirectMessageCommand}" IsEnabled="{Binding CanMessageSelectedPeer}" />
+                                        <MenuItem Header="Browse Shared Files" Command="{Binding BrowseSelectedPeerCommand}" IsEnabled="{Binding HasSelectedPeer}" />
+                                        <Separator />
+                                        <MenuItem Header="Connect Directly" Command="{Binding ConnectSelectedPeerCommand}" IsEnabled="{Binding CanConnectSelectedPeer}" />
+                                    </ContextMenu>
+                                </controls:ZoomableNetworkMapControl.ContextMenu>
+                            </controls:ZoomableNetworkMapControl>
 
                             <!-- Subtle floating map zoom/arrange controls -->
                             <Border HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="10"
@@ -293,18 +302,6 @@
                                     <TextBlock Text="Users" FontWeight="Bold" FontSize="12" Foreground="#222222" />
                                 </Border>
 
-                                <!-- Compact footer actions for selected user -->
-                                <Border DockPanel.Dock="Bottom" Background="#F4F4F4" BorderBrush="#D0D0D0" BorderThickness="0,1,0,0" Padding="6">
-                                    <StackPanel Spacing="4">
-                                        <TextBlock Text="{Binding PeerSummaryHeader}" Classes="muted" TextTrimming="CharacterEllipsis" />
-                                        <UniformGrid Columns="3">
-                                            <Button Content="Chat" FontSize="11" Padding="4,3" Margin="0,0,3,0" HorizontalAlignment="Stretch" Command="{Binding OpenDirectMessageCommand}" />
-                                            <Button Content="Browse" FontSize="11" Padding="4,3" Margin="0,0,3,0" HorizontalAlignment="Stretch" Command="{Binding BrowseSelectedPeerCommand}" />
-                                            <Button Content="WebRTC" FontSize="11" Padding="4,3" HorizontalAlignment="Stretch" Command="{Binding ConnectWebRtcCommand}" />
-                                        </UniformGrid>
-                                    </StackPanel>
-                                </Border>
-
                                 <DockPanel LastChildFill="True">
                                     <!-- Network Header Row (just like TreeStore parent node) -->
                                     <Border DockPanel.Dock="Top" Background="#F7F7F7" BorderBrush="#E5E5E5" BorderThickness="0,0,0,1" Padding="8,5">
@@ -319,6 +316,14 @@
                                              Background="#FFFFFF"
                                              BorderThickness="0"
                                              DoubleTapped="OnUsersListDoubleTapped">
+                                        <ListBox.ContextMenu>
+                                            <ContextMenu>
+                                                <MenuItem Header="Send Message" Command="{Binding OpenDirectMessageCommand}" IsEnabled="{Binding CanMessageSelectedPeer}" />
+                                                <MenuItem Header="Browse Shared Files" Command="{Binding BrowseSelectedPeerCommand}" IsEnabled="{Binding HasSelectedPeer}" />
+                                                <Separator />
+                                                <MenuItem Header="Connect Directly" Command="{Binding ConnectSelectedPeerCommand}" IsEnabled="{Binding CanConnectSelectedPeer}" />
+                                            </ContextMenu>
+                                        </ListBox.ContextMenu>
                                         <ListBox.ItemTemplate>
                                             <DataTemplate x:DataType="vm:PeerSummaryItem">
                                                 <StackPanel Orientation="Horizontal" Spacing="8" Margin="2,2">
@@ -910,23 +915,23 @@
                             </StackPanel>
                         </TabItem>
 
-                        <TabItem Header="Direct TCP">
+                        <TabItem Header="Connect by Address">
                             <StackPanel Spacing="8" Margin="0,6,0,0">
-                                <TextBlock Text="Connect directly to a trusted friend's TCP endpoint:" FontSize="12" />
+                                <TextBlock Text="Connect directly to a trusted friend's IP address and port:" FontSize="12" />
                                 <Grid ColumnDefinitions="*,120">
                                     <TextBox Grid.Column="0" Watermark="IP address (e.g. 127.0.0.1)" Text="{Binding ConnectAddressInput}" Margin="0,0,8,0" />
                                     <NumericUpDown Grid.Column="1" Value="{Binding ConnectPortInput}" Minimum="1" Maximum="65535" FormatString="0" />
                                 </Grid>
-                                <Button Content="Connect via TCP" HorizontalAlignment="Right" Padding="12,5" Command="{Binding ConnectTcpCommand}" />
+                                <Button Content="Connect" HorizontalAlignment="Right" Padding="12,5" Command="{Binding ConnectTcpCommand}" />
                             </StackPanel>
                         </TabItem>
 
-                        <TabItem Header="WebRTC / LAN">
+                        <TabItem Header="Nearby &amp; Automatic">
                             <StackPanel Spacing="8" Margin="0,6,0,0">
-                                <TextBlock Text="Connect over NAT-traversing WebRTC DataChannels (Trystero signaling) or discover peers on your local network:" TextWrapping="Wrap" FontSize="12" />
+                                <TextBlock Text="Connect to a selected friend automatically using the best available transport (local network, direct, or NAT-traversed), or scan your local network for nearby friends:" TextWrapping="Wrap" FontSize="12" />
                                 <StackPanel Orientation="Horizontal" Spacing="8">
-                                    <Button Content="Connect Selected Peer via WebRTC" Padding="10,5" Command="{Binding ConnectWebRtcCommand}" />
-                                    <Button Content="Scan LAN (Multicast)" Padding="10,5" Command="{Binding StartLanDiscoveryCommand}" />
+                                    <Button Content="Connect to Selected Friend" Padding="10,5" Command="{Binding ConnectSelectedPeerCommand}" IsEnabled="{Binding CanConnectSelectedPeer}" />
+                                    <Button Content="Scan Local Network" Padding="10,5" Command="{Binding StartLanDiscoveryCommand}" />
                                 </StackPanel>
                             </StackPanel>
                         </TabItem>

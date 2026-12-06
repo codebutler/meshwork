@@ -1895,6 +1895,85 @@ namespace Meshwork.Backend.Core
 			Core.ConnectTo(transport, callback);
 		}
 
+		/// <summary>
+		/// Connects directly to a peer by automatically choosing the best available transport:
+		/// 1) Local LAN TCP (if discovered via signed LAN beacon, desktop only)
+		/// 2) Advertised direct TCP destination (desktop only, with automatic P2P NAT-traversal fallback on failure)
+		/// 3) Peer-to-peer NAT-traversing transport via signaling relays (browser or NAT fallback)
+		/// </summary>
+		public async System.Threading.Tasks.Task<string> ConnectToPeerAsync(Node target, System.Threading.CancellationToken ct = default)
+		{
+			if (target == null) {
+				throw new ArgumentNullException(nameof(target));
+			}
+			if (target == LocalNode || string.Equals(target.NodeID, LocalNode.NodeID, StringComparison.OrdinalIgnoreCase)) {
+				throw new InvalidOperationException("Cannot connect to your own node.");
+			}
+
+			var peerName = target.NickName ?? target.NodeID[..Math.Min(8, target.NodeID.Length)];
+
+			// Already directly connected or connecting?
+			if (LocalConnections.Any(c =>
+				    c.ConnectionState != ConnectionState.Disconnected &&
+				    (string.Equals(c.NodeRemote?.NodeID, target.NodeID, StringComparison.OrdinalIgnoreCase) ||
+				     string.Equals(c.RemoteNodeInfo?.NodeId, target.NodeID, StringComparison.OrdinalIgnoreCase)))) {
+				return $"Already directly connected to {peerName}.";
+			}
+
+			var hasSignaling = Core.WebRtcAdapter != null && Core.SignalingService.Relays.Length > 0;
+
+			async System.Threading.Tasks.Task StartSignalingFallbackAsync()
+			{
+				await Core.SignalingService.StartAsync(ct).ConfigureAwait(false);
+				await Core.SignalingService.RegisterNetworkAsync(this, ct).ConfigureAwait(false);
+				await Core.SignalingService.InitiatePeerConnectionAsync(this, target.NodeID, ct).ConfigureAwait(false);
+			}
+
+			if (!System.OperatingSystem.IsBrowser()) {
+				ITransport directTransport = null;
+				string statusText = null;
+
+				// 1. Prefer verified LAN discovery endpoint (lowest latency, works behind NAT on same Wi-Fi/LAN)
+				var nearby = Core.LanDiscovery.DiscoveredPeers
+					.FirstOrDefault(p => string.Equals(p.NodeId, target.NodeID, StringComparison.OrdinalIgnoreCase));
+				if (nearby != null && nearby.Port > 0) {
+					directTransport = new TcpTransport(nearby.Address, nearby.Port, ConnectionType.NodeConnection);
+					statusText = $"Connecting to {peerName} on local network…";
+				} else if (target.FirstConnectableDestination != null) {
+					// 2. Direct advertised TCP destination
+					directTransport = target.FirstConnectableDestination.CreateTransport(ConnectionType.NodeConnection);
+					statusText = $"Connecting directly to {peerName}…";
+				}
+
+				if (directTransport != null) {
+					if (hasSignaling) {
+						// If direct TCP fails before reaching Ready (e.g. peer is behind a NAT/firewall),
+						// automatically fall back to NAT-traversing P2P signaling without bothering the user.
+						var fallbackTriggered = 0;
+						directTransport.Disconnected += (t, ex) => {
+							if (ex != null &&
+							    System.Threading.Interlocked.Exchange(ref fallbackTriggered, 1) == 0 &&
+							    !ReadyLocalConnections.Any(c => string.Equals(c.NodeRemote?.NodeID, target.NodeID, StringComparison.OrdinalIgnoreCase))) {
+								LoggingService.LogInfo("Direct TCP to {0} failed ({1}); falling back to P2P NAT traversal.", peerName, ex.Message);
+								_ = System.Threading.Tasks.Task.Run(() => StartSignalingFallbackAsync());
+							}
+						};
+					}
+
+					ConnectTo(directTransport);
+					return statusText;
+				}
+			}
+
+			// 3. Browser or no direct address advertised -> NAT-traversing P2P connection
+			if (Core.WebRtcAdapter != null) {
+				await StartSignalingFallbackAsync().ConfigureAwait(false);
+				return $"Connecting to {peerName}…";
+			}
+
+			throw new InvalidOperationException($"No reachable address or P2P relay available for {peerName}.");
+		}
+
 		internal void RegisterAckMethod(string messageId, AckMethod method)
 		{
 			lock (ackMethods) {

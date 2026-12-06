@@ -270,6 +270,29 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     public bool IsAnyDialogOpen => IsConnectDialogOpen || IsPostMemoDialogOpen || IsJoinChatDialogOpen || IsPreferencesDialogOpen || IsAboutDialogOpen;
     public bool HasActiveConversation => !IsShowingChatroomList && SelectedConversation != null;
 
+    public bool HasSelectedPeer => (SelectedMapNode ?? SelectedPeer?.NodeRef) != null;
+
+    public bool CanMessageSelectedPeer
+    {
+        get
+        {
+            var target = SelectedMapNode ?? SelectedPeer?.NodeRef;
+            return SelectedNetwork != null && target != null && target != SelectedNetwork.LocalNode;
+        }
+    }
+
+    public bool CanConnectSelectedPeer
+    {
+        get
+        {
+            var target = SelectedMapNode ?? SelectedPeer?.NodeRef;
+            return SelectedNetwork != null &&
+                   target != null &&
+                   target != SelectedNetwork.LocalNode &&
+                   !target.IsConnectedLocally;
+        }
+    }
+
     public MainViewModel()
         : this(CreateDefaultCore(out var settings, out var avatars), settings, avatars, ownsCore: true)
     {
@@ -391,6 +414,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         {
             SelectedMapNode = value.NodeRef;
         }
+        NotifyPeerActionStates();
     }
 
     partial void OnSelectedMapNodeChanged(Node? value)
@@ -402,6 +426,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             {
                 SelectedPeer = null;
             }
+            NotifyPeerActionStates();
             return;
         }
 
@@ -417,6 +442,14 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
         PeerSummaryHeader = $"{value.NickName} • {verified}{routeSuffix}";
         SelectedPeer = MeshPeers.FirstOrDefault(p => string.Equals(p.NodeId, value.NodeID, StringComparison.OrdinalIgnoreCase));
+        NotifyPeerActionStates();
+    }
+
+    private void NotifyPeerActionStates()
+    {
+        OnPropertyChanged(nameof(HasSelectedPeer));
+        OnPropertyChanged(nameof(CanMessageSelectedPeer));
+        OnPropertyChanged(nameof(CanConnectSelectedPeer));
     }
 
     partial void OnSelectedNetworkChanged(Network? value)
@@ -589,6 +622,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     {
         RebuildConnections();
         RebuildMeshPeers();
+        NotifyPeerActionStates();
         UpdateStatusSummary();
         MapLayoutVersion++;
     });
@@ -1273,7 +1307,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     }
 
     [RelayCommand]
-    private async Task ConnectWebRtcAsync()
+    private async Task ConnectSelectedPeerAsync()
     {
         if (SelectedNetwork == null)
         {
@@ -1284,21 +1318,20 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         var targetNode = SelectedMapNode ?? SelectedPeer?.NodeRef;
         if (targetNode == null || targetNode == SelectedNetwork.LocalNode)
         {
-            StatusBanner = "Select a remote user first to initiate a WebRTC DataChannel.";
+            StatusBanner = "Select a remote friend first to connect.";
             return;
         }
 
         try
         {
-            await MeshCore.SignalingService.StartAsync();
-            await MeshCore.SignalingService.RegisterNetworkAsync(SelectedNetwork);
-            await MeshCore.SignalingService.InitiatePeerConnectionAsync(SelectedNetwork, targetNode.NodeID);
+            var status = await SelectedNetwork.ConnectToPeerAsync(targetNode);
             IsConnectDialogOpen = false;
-            StatusBanner = $"Sent encrypted WebRTC offer to {targetNode.NickName}.";
+            StatusBanner = status;
+            NotifyPeerActionStates();
         }
         catch (Exception ex)
         {
-            StatusBanner = $"WebRTC connect failed: {ex.Message}";
+            StatusBanner = $"Connect failed: {ex.Message}";
         }
     }
 
