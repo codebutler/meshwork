@@ -24,7 +24,11 @@ namespace Meshwork.Backend.Core
 		public const string END_LINE = "-----END MESHWORK PUBLIC KEY BLOCK-----";
 		public const string InviteUriPrefix = "meshwork://invite/";
 
-		static readonly CRC s_CRC24 = new CRC(CRCParameters.GetParameters(CRCStandard.CRC24));
+		private static byte[] ComputeCrc24(byte[] data)
+		{
+			using var crc = new CRC(CRCParameters.GetParameters(CRCStandard.CRC24));
+			return crc.ComputeHash(data);
+		}
 
 		public static PublicKey ParseInviteOrArmored(string input)
 		{
@@ -141,7 +145,7 @@ namespace Meshwork.Backend.Core
 			byte[] actualHash;
 			try {
 				expectedHash = Convert.FromBase64String(crc);
-				actualHash = s_CRC24.ComputeHash(dataBytes);
+				actualHash = ComputeCrc24(dataBytes);
 			} catch (Exception) {
 				throw new Exception("Invalid checksum");
 			}
@@ -184,7 +188,7 @@ namespace Meshwork.Backend.Core
 				if (CryptoIdentity.IsValidNodeId(Key)) {
 					return Key.ToUpperInvariant();
 				}
-				return Common.Utils.SHA256Str(Key ?? string.Empty);
+				throw new FormatException("Invalid Ed25519 public key (expected 64-character hex NodeID).");
 			}
 		}
 
@@ -225,7 +229,7 @@ namespace Meshwork.Backend.Core
 			builder.AppendLine();
 			builder.AppendLine(Common.Utils.AddLineBreaks(Convert.ToBase64String(keyBytes)));
 			builder.Append("=");
-			builder.AppendLine(Convert.ToBase64String(s_CRC24.ComputeHash(keyBytes)));
+			builder.AppendLine(Convert.ToBase64String(ComputeCrc24(keyBytes)));
 			builder.AppendLine(END_LINE);
 			return builder.ToString();
 		}

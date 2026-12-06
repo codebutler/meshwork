@@ -47,7 +47,7 @@ namespace Meshwork.Backend.Core
 
 		public static readonly int ProtocolVersion = 300;
 
-		public Core(ISettings settings, IPlatform platform)
+		public Core(ISettings settings, IPlatform platform, IWebRtcAdapter webRtcAdapter = null)
 		{
 			Settings = settings ?? throw new ArgumentNullException(nameof(settings));
 			Platform = platform ?? throw new ArgumentNullException(nameof(platform));
@@ -71,7 +71,7 @@ namespace Meshwork.Backend.Core
 			DestinationManager.RegisterSource(new TCPIPv4DestinationSource(this));
 			DestinationManager.RegisterSource(new TCPIPv6DestinationSource(this));
 
-			WebRtcAdapter = new SipSorceryWebRtcAdapter();
+			WebRtcAdapter = webRtcAdapter ?? (OperatingSystem.IsBrowser() ? null : new SipSorceryWebRtcAdapter());
 			SignalingService = new TrysteroSignalingService(this);
 			LanDiscovery = new LanDiscoveryService(this);
 
@@ -102,8 +102,11 @@ namespace Meshwork.Backend.Core
 				}
 			}
 
-			ShareHasher.Start();
-			RescanSharedDirectories();
+			if (!OperatingSystem.IsBrowser()) {
+				ShareHasher.Start();
+				RescanSharedDirectories();
+				shareWatcher.Start();
+			}
 
 			started = true;
 			Started?.Invoke(null, EventArgs.Empty);
@@ -163,6 +166,10 @@ namespace Meshwork.Backend.Core
 			LanDiscovery.Stop();
 			SignalingService.Dispose();
 
+			foreach (var network in Networks) {
+				network.Stop();
+			}
+
 			foreach (var listener in transportListeners) {
 				listener.StopListening();
 			}
@@ -170,6 +177,8 @@ namespace Meshwork.Backend.Core
 			foreach (var transport in TransportManager.Transports) {
 				transport.Disconnect();
 			}
+
+			FileSystem.CloseAllConnections();
 		}
 
 		public void LoadPlugin(string fileName)
@@ -207,7 +216,7 @@ namespace Meshwork.Backend.Core
 		{
 			try {
 				FileSystem.InvalidateCache();
-				foreach (var network in networks) {
+				foreach (var network in Networks) {
 					network.SendInfoToTrustedNodes();
 				}
 			} catch (Exception ex) {
@@ -217,14 +226,18 @@ namespace Meshwork.Backend.Core
 
 		public Network AddNetwork(NetworkInfo networkInfo)
 		{
-			foreach (var thisNetwork in networks) {
-				if (thisNetwork.NetworkID == networkInfo.NetworkId) {
-					throw new Exception("That network has already been added.");
+			lock (networks) {
+				foreach (var thisNetwork in networks) {
+					if (thisNetwork.NetworkID == networkInfo.NetworkId) {
+						throw new Exception("That network has already been added.");
+					}
 				}
 			}
 
 			var network = Network.FromNetworkInfo(this, networkInfo);
-			networks.Add(network);
+			lock (networks) {
+				networks.Add(network);
+			}
 
 			NetworkAdded?.Invoke(network);
 			network.Start();
@@ -234,13 +247,17 @@ namespace Meshwork.Backend.Core
 		private void RemoveNetwork(Network network)
 		{
 			network.Stop();
-			networks.Remove(network);
+			lock (networks) {
+				networks.Remove(network);
+			}
 			NetworkRemoved?.Invoke(network);
 		}
 
 		public Network GetNetwork(string networkId)
 		{
-			return networks.FirstOrDefault(network => network.NetworkID == networkId);
+			lock (networks) {
+				return networks.FirstOrDefault(network => network.NetworkID == networkId);
+			}
 		}
 
 		internal void ConnectTo(ITransport transport, TransportCallback connectCallback)
@@ -272,15 +289,24 @@ namespace Meshwork.Backend.Core
 
 		public TransportManager TransportManager => transportManager;
 		public FileTransferManager FileTransferManager { get; }
-		public Network[] Networks => networks.ToArray();
+		public Network[] Networks {
+			get {
+				lock (networks) {
+					return networks.ToArray();
+				}
+			}
+		}
 
-		public void RescanSharedDirectories()
+		public void RescanSharedDirectories(bool force = true)
 		{
+			if (OperatingSystem.IsBrowser()) {
+				return;
+			}
 			if (ShareBuilder.Going) {
 				LoggingService.LogDebug("Starting scan over!!");
 				ShareBuilder.Stop();
 			}
-			ShareBuilder.Start();
+			ShareBuilder.Start(force);
 		}
 
 		public void RaiseMessageSent(MessageInfo info) => MessageSent?.Invoke(info);

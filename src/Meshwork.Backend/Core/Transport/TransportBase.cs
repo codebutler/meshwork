@@ -11,19 +11,22 @@ using System;
 using System.Buffers.Binary;
 using System.Net;
 using System.Threading;
+using System.Threading.Channels;
 using System.Threading.Tasks;
 
 namespace Meshwork.Backend.Core.Transport
 {
 	public abstract class TransportBase : ITransport
 	{
-		public const int MaxFrameSize = 4 * 1024 * 1024; // 4 MB
+		public const int MaxFrameSize = Message.HeaderSize + Message.MaxPayloadSize + CryptoIdentity.SignatureSize; // 4 MB + 174B wire header/sig
 
 		private IMeshworkOperation operation;
 		private Network network;
 		private ITransportEncryptor encryptor;
 		private readonly object receiveLock = new object();
 		private readonly object sendMessageLock = new object();
+		private readonly object sendQueueInitLock = new object();
+		private Channel<(byte[] Buffer, TaskCompletionSource<object> Tcs)> sendChannel;
 
 		protected ulong connectionType;
 		protected bool incoming;
@@ -75,6 +78,9 @@ namespace Meshwork.Backend.Core.Transport
 
 		protected void RaiseDisconnected(Exception ex)
 		{
+			lock (sendQueueInitLock) {
+				sendChannel?.Writer.TryComplete(ex ?? new InvalidOperationException("Transport disconnected."));
+			}
 			Disconnected?.Invoke(this, ex);
 		}
 
@@ -119,9 +125,72 @@ namespace Meshwork.Backend.Core.Transport
 			}
 		}
 
+		private Channel<(byte[] Buffer, TaskCompletionSource<object> Tcs)> EnsureSendChannel()
+		{
+			var existing = sendChannel;
+			if (existing != null) {
+				return existing;
+			}
+
+			lock (sendQueueInitLock) {
+				if (sendChannel != null) {
+					return sendChannel;
+				}
+				var ch = Channel.CreateBounded<(byte[] Buffer, TaskCompletionSource<object> Tcs)>(
+					new BoundedChannelOptions(1024) {
+						SingleReader = true,
+						SingleWriter = false,
+						FullMode = BoundedChannelFullMode.Wait
+					});
+				sendChannel = ch;
+				_ = Task.Run(async () => {
+					try {
+						await foreach (var item in ch.Reader.ReadAllAsync().ConfigureAwait(false)) {
+							try {
+								SendMessage(item.Buffer);
+								item.Tcs.TrySetResult(null);
+							} catch (Exception ex) {
+								item.Tcs.TrySetException(ex);
+							}
+						}
+					} catch (Exception ex) {
+						while (ch.Reader.TryRead(out var leftover)) {
+							leftover.Tcs.TrySetException(ex);
+						}
+					}
+				});
+				return ch;
+			}
+		}
+
 		public Task SendMessageAsync(byte[] buffer, CancellationToken ct = default)
 		{
-			return Task.Run(() => SendMessage(buffer), ct);
+			if (buffer == null) {
+				throw new ArgumentNullException(nameof(buffer));
+			}
+			// Snapshot buffer synchronously so caller TTL mutations never race with async send
+			var copy = (byte[])buffer.Clone();
+			var tcs = new TaskCompletionSource<object>(TaskCreationOptions.RunContinuationsAsynchronously);
+			var ch = EnsureSendChannel();
+			if (ch.Writer.TryWrite((copy, tcs))) {
+				return tcs.Task;
+			}
+			return WriteAsyncSlow(ch, copy, tcs, ct);
+		}
+
+		private static async Task WriteAsyncSlow(
+			Channel<(byte[] Buffer, TaskCompletionSource<object> Tcs)> ch,
+			byte[] copy,
+			TaskCompletionSource<object> tcs,
+			CancellationToken ct)
+		{
+			try {
+				await ch.Writer.WriteAsync((copy, tcs), ct).ConfigureAwait(false);
+				await tcs.Task.ConfigureAwait(false);
+			} catch (Exception ex) {
+				tcs.TrySetException(ex);
+				throw;
+			}
 		}
 
 		public byte[] ReceiveMessage()
@@ -190,7 +259,7 @@ namespace Meshwork.Backend.Core.Transport
 			if (buffer == null) {
 				throw new ArgumentNullException(nameof(buffer));
 			}
-			return ToApm(Task.Run(() => SendMessage(buffer)), callback, state);
+			return ToApm(SendMessageAsync(buffer), callback, state);
 		}
 
 		public void EndSendMessage(IAsyncResult asyncResult)

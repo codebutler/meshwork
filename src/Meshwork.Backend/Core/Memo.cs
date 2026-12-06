@@ -10,6 +10,7 @@
 using System;
 using System.Text;
 using Meshwork.Backend.Core.Protocol;
+using Meshwork.Common.Serialization;
 
 namespace Meshwork.Backend.Core
 {
@@ -28,10 +29,13 @@ namespace Meshwork.Backend.Core
 		{
 			this.network = network;
 			id = memoInfo.ID;
-			if (!string.IsNullOrEmpty(memoInfo.FromNodeID) && network.Nodes.ContainsKey(memoInfo.FromNodeID)) {
-				node = network.Nodes[memoInfo.FromNodeID];
-			} else if (!string.IsNullOrEmpty(memoInfo.FromNodeID)) {
-				node = new Node(network, memoInfo.FromNodeID);
+			if (!string.IsNullOrEmpty(memoInfo.FromNodeID) && CryptoIdentity.IsValidNodeId(memoInfo.FromNodeID)) {
+				var normalizedId = memoInfo.FromNodeID.ToUpperInvariant();
+				if (network.TryGetNode(normalizedId, out var existing)) {
+					node = existing;
+				} else {
+					node = new Node(network, normalizedId);
+				}
 			}
 			createdOn = memoInfo.CreatedOn;
 			signature = memoInfo.Signature;
@@ -42,7 +46,7 @@ namespace Meshwork.Backend.Core
 		public Memo (Network network)
 		{
 			this.network = network;
-			node = network.Nodes[Network.Core.MyNodeID];
+			node = network.LocalNode;
 			createdOn = DateTime.UtcNow;
 		}
 
@@ -60,6 +64,15 @@ namespace Meshwork.Backend.Core
 				text = value;
 				unread = true;
 			}
+		}
+
+		internal void UpdateFromVerified(Memo incoming)
+		{
+			subject = incoming.subject;
+			text = incoming.text;
+			signature = incoming.signature != null ? (byte[])incoming.signature.Clone() : null;
+			createdOn = incoming.createdOn;
+			unread = true;
 		}
 
 		public DateTime CreatedOn => createdOn;
@@ -85,11 +98,11 @@ namespace Meshwork.Backend.Core
 
 		public bool Verify ()
 		{
-			if (node == null || signature == null) {
+			if (node == null || signature == null || string.IsNullOrEmpty(id)) {
 				return false;
 			}
 			var buf = Encoding.UTF8.GetBytes(CreateSignString());
-			if (network.TrustedNodes.TryGetValue(node.NodeID, out var trustedNode)) {
+			if (network.TryGetTrustedNode(node.NodeID, out var trustedNode)) {
 				return trustedNode.VerifySignature(buf, signature);
 			}
 			return CryptoIdentity.Verify(node.NodeID, buf, signature);
@@ -97,7 +110,14 @@ namespace Meshwork.Backend.Core
 
 		private string CreateSignString()
 		{
-			return $"{node.NodeID}|{id}|{Subject}|{createdOn.ToUniversalTime():O}|{Text}";
+			// Read backing fields directly so Verify() does not mutate Unread, and serialize canonically to prevent delimiter ambiguity
+			return Json.Serialize(new object[] {
+				node.NodeID,
+				id ?? string.Empty,
+				subject ?? string.Empty,
+				createdOn.ToUniversalTime().ToString("O"),
+				text ?? string.Empty
+			});
 		}
 	}
 }

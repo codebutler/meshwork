@@ -11,6 +11,10 @@ namespace Meshwork.Platform
     {
         public InterfaceAddress[] GetInterfaceAddresses()
         {
+            if (OperatingSystem.IsBrowser()) {
+                return Array.Empty<InterfaceAddress>();
+            }
+
             var result = new List<InterfaceAddress>();
             try {
                 foreach (var ni in NetworkInterface.GetAllNetworkInterfaces()) {
@@ -25,31 +29,41 @@ namespace Meshwork.Platform
                         continue;
                     }
 
-                    var index = 0;
+                    var ipv4Index = 0;
+                    var ipv6Index = 0;
                     try {
                         if (ni.Supports(NetworkInterfaceComponent.IPv4)) {
-                            index = props.GetIPv4Properties()?.Index ?? 0;
-                        } else if (ni.Supports(NetworkInterfaceComponent.IPv6)) {
-                            index = props.GetIPv6Properties()?.Index ?? 0;
+                            ipv4Index = props.GetIPv4Properties()?.Index ?? 0;
                         }
                     } catch {
-                        index = 0;
+                        ipv4Index = 0;
+                    }
+                    try {
+                        if (ni.Supports(NetworkInterfaceComponent.IPv6)) {
+                            ipv6Index = props.GetIPv6Properties()?.Index ?? 0;
+                        }
+                    } catch {
+                        ipv6Index = 0;
                     }
 
                     foreach (var ua in props.UnicastAddresses) {
-                        if (ua.Address == null || IPAddress.IsLoopback(ua.Address)) {
-                            continue;
-                        }
-
-                        if (ua.Address.AddressFamily == AddressFamily.InterNetwork) {
-                            var mask = ua.IPv4Mask;
-                            if (mask == null || mask.Equals(IPAddress.Any)) {
-                                mask = IPAddress.Parse("255.255.255.0");
+                        try {
+                            if (ua.Address == null || IPAddress.IsLoopback(ua.Address)) {
+                                continue;
                             }
-                            result.Add(new InterfaceAddress(index, ni.Name, ua.Address, mask));
-                        } else if (ua.Address.AddressFamily == AddressFamily.InterNetworkV6) {
-                            var prefixLength = ua.PrefixLength > 0 ? ua.PrefixLength : 64;
-                            result.Add(new InterfaceAddress(index, ni.Name, ua.Address, prefixLength));
+
+                            if (ua.Address.AddressFamily == AddressFamily.InterNetwork) {
+                                var mask = ua.IPv4Mask;
+                                if (mask == null || mask.Equals(IPAddress.Any)) {
+                                    continue;
+                                }
+                                result.Add(new InterfaceAddress(ipv4Index, ni.Name, ua.Address, mask));
+                            } else if (ua.Address.AddressFamily == AddressFamily.InterNetworkV6) {
+                                var prefixLength = ua.PrefixLength > 0 ? ua.PrefixLength : 64;
+                                result.Add(new InterfaceAddress(ipv6Index, ni.Name, ua.Address, prefixLength));
+                            }
+                        } catch {
+                            // Skip problematic individual virtual/tunnel addresses
                         }
                     }
                 }

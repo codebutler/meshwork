@@ -1,4 +1,5 @@
 using System;
+using System.Runtime.InteropServices;
 using System.Threading;
 using Meshwork.Backend.Core;
 using Meshwork.Backend.Core.Logging;
@@ -53,12 +54,24 @@ namespace Meshwork.Client.Console
 		    core.Start();
 
 			using var stopEvent = new ManualResetEventSlim(false);
+			var stopping = 0;
+			void RequestShutdown()
+			{
+				if (Interlocked.Exchange(ref stopping, 1) == 0) {
+					LogItem("Shutting down...");
+					core.Stop();
+					stopEvent.Set();
+				}
+			}
+
 			System.Console.CancelKeyPress += (_, e) => {
 				e.Cancel = true;
-				LogItem("Shutting down...");
-				core.Stop();
-				stopEvent.Set();
+				RequestShutdown();
 			};
+			using var sigTermReg = PosixSignalRegistration.Create(PosixSignal.SIGTERM, ctx => {
+				ctx.Cancel = true;
+				RequestShutdown();
+			});
 			stopEvent.Wait();
 		}
 
@@ -70,7 +83,7 @@ namespace Meshwork.Client.Console
 
 		private string GetKeyDir (Network network)
 		{
-			return IO.Path.Combine("received_keys", network.NetworkID);
+			return IO.Path.Combine(settings.DataPath ?? Environment.CurrentDirectory, "received_keys", network.NetworkID);
 		}
 
 		private string GetKeyFileName (Network network, string nodeID)
@@ -203,28 +216,30 @@ namespace Meshwork.Client.Console
 									result += "  " + n.NodeId + "\n";
 								}
 								result += "\nUNTRUSTED KEYS\n";
-								foreach (var dir in new IO.DirectoryInfo("received_keys").GetDirectories()) {
-									if (dir.Name == network.NetworkID) {
-										foreach (var file in dir.GetFiles()) {
-											result += "  " + file.Name + "\n";
-										}
+								var keyDirInfo = new IO.DirectoryInfo(GetKeyDir(network));
+								if (keyDirInfo.Exists) {
+									foreach (var file in keyDirInfo.GetFiles()) {
+										result += "  " + file.Name + "\n";
 									}
 								}
 								break;
 							case "trust":
 								if (args.Length > 2) {
 									var id = args[2];
-									var keyDir = IO.Path.Combine("received_keys", network.NetworkID); 
-									var keyFile = IO.Path.Combine(keyDir, id + ".mpk");
+									if (!CryptoIdentity.IsValidNodeId(id)) {
+										result += "Invalid node ID.";
+										break;
+									}
+									var keyFile = GetKeyFileName(network, id);
 
 									if (IO.File.Exists(keyFile)) {
 										var key = PublicKey.Parse(IO.File.ReadAllText(keyFile));
 										var nodeInfo = new TrustedNodeInfo(key);
-										
-										networkInfo.TrustedNodes.Add(nodeInfo.NodeId, nodeInfo);
-										
+
+										networkInfo.TrustedNodes[nodeInfo.NodeId] = nodeInfo;
+
 										settings.SaveSettings();
-										core.Settings = settings;
+										core.ReloadSettings();
 										IO.File.Delete (keyFile);
 										result += "Key added!";
 									} else {
@@ -237,8 +252,7 @@ namespace Meshwork.Client.Console
 							case "request":
 								if (args.Length > 2) {
 									var nodeid = args[2];
-									var node = network.Nodes[nodeid];
-									if (node != null) {
+									if (network.TryGetNode(nodeid, out var node)) {
 										network.RequestPublicKey(node);
 										result += "Key requested!";
 									} else {
@@ -265,8 +279,10 @@ namespace Meshwork.Client.Console
 							case "list":
 								result += "\nThere are " + settings.AdminIDs.Count + " admins:\n";
 								foreach (var id in settings.AdminIDs) {
-									var info = networkInfo.TrustedNodes[id];
-									result += info.Identifier + " (" + id + ")\n";
+									var identifier = networkInfo.TrustedNodes.TryGetValue(id, out var info)
+										? info.Identifier
+										: "(untrusted)";
+									result += identifier + " (" + id + ")\n";
 								}
 
 								break;
@@ -275,9 +291,10 @@ namespace Meshwork.Client.Console
 								if (args.Length > 2) {
 									var id = args[2];
 									if (!settings.AdminIDs.Contains(id)) {
-										if (networkInfo.TrustedNodes[id] != null) {
+										if (networkInfo.TrustedNodes.ContainsKey(id)) {
 											settings.AdminIDs.Add(id);
 											settings.SaveSettings();
+											result += "Admin added!";
 										} else {
 											result += "Cannot add untrusted node as admin!";
 										}

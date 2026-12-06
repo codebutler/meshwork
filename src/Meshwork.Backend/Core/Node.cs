@@ -19,10 +19,14 @@ namespace Meshwork.Backend.Core
 {
 	public class Node
 	{
-		private static readonly byte[] E2EHkdfInfo = Encoding.UTF8.GetBytes("meshwork-e2e-v3");
+		private static readonly byte[] E2ELowToHighInfo = Encoding.UTF8.GetBytes("meshwork-e2e-v3-low-to-high");
+		private static readonly byte[] E2EHighToLowInfo = Encoding.UTF8.GetBytes("meshwork-e2e-v3-high-to-low");
 
+		private readonly object keyLock = new object();
 		private X25519PrivateKeyParameters ephemeralPrivateKey;
-		private byte[] sessionKeyBytes;
+		private byte[] sendSessionKeyBytes;
+		private byte[] recvSessionKeyBytes;
+		private ulong e2eSendCounter;
 
 		string nickName = string.Empty;
 		bool verified;
@@ -108,6 +112,12 @@ namespace Meshwork.Backend.Core
 
 		public bool RemotelyUntrusted { get; internal set; } = false;
 
+		/// <summary>
+		/// MeshCore-inspired node role: desktop/daemon peers relay multi-hop traffic (true),
+		/// while browser/leaf peers advertise false so Dijkstra avoids transiting through them unless no other path exists.
+		/// </summary>
+		public bool CanRelay { get; set; } = !System.OperatingSystem.IsBrowser();
+
 		public bool SentKeyExchange { get; internal set; }
 
 		public bool RemoteHasKey { get; internal set; }
@@ -153,75 +163,119 @@ namespace Meshwork.Backend.Core
 
 		public void CreateNewSessionKey()
 		{
-			if (!FinishedKeyExchange) {
+			byte[] keyExchange;
+			lock (keyLock) {
+				if (FinishedKeyExchange) {
+					LoggingService.LogWarning("Why are we trying to CreateNewSessionKey for {0} when FinishedKeyExchange=True?", ToString());
+					return;
+				}
 				if (SentKeyExchange) {
 					return;
 				}
+				SentKeyExchange = true;
+				ephemeralPrivateKey ??= CryptoIdentity.GenerateEphemeralKeyPair();
+				keyExchange = ephemeralPrivateKey.GeneratePublicKey().GetEncoded();
+			}
 
-				try {
-					LoggingService.LogInfo("Creating secure communication channel to {0}...", ToString());
+			try {
+				LoggingService.LogInfo("Creating secure communication channel to {0}...", ToString());
 
-					SentKeyExchange = true;
-					ephemeralPrivateKey ??= CryptoIdentity.GenerateEphemeralKeyPair();
-
-					var keyExchange = ephemeralPrivateKey.GeneratePublicKey().GetEncoded();
-					var m = Network.MessageBuilder.CreateNewSessionKeyMessage(this, keyExchange);
-					var c = new AckMethod();
-					c.args = new object[] { this };
-					c.Method += Network.NewSessionKeyReady;
-					Network.AckMethods[m.MessageID] = c;
-					Network.SendRoutedMessage(m);
-				} catch (Exception) {
-					LoggingService.LogError("Failed to create key exchange! Hopefully we will retry...");
+				var m = Network.MessageBuilder.CreateNewSessionKeyMessage(this, keyExchange);
+				var c = new AckMethod {
+					MessageID = m.MessageID,
+					ExpectedFromNodeId = NodeID,
+					args = new object[] { this }
+				};
+				c.Method += Network.NewSessionKeyReady;
+				Network.RegisterAckMethod(m.MessageID, c);
+				Network.SendRoutedMessage(m);
+			} catch (Exception) {
+				LoggingService.LogError("Failed to create key exchange! Hopefully we will retry...");
+				lock (keyLock) {
 					SentKeyExchange = false;
-					throw;
 				}
-			} else {
-				LoggingService.LogWarning("Why are we trying to CreateNewSessionKey for {0} when FinishedKeyExchange=True?", ToString());
+				throw;
 			}
 		}
 
 		internal void DecryptKeyExchange(byte[] keyExchangeBytes)
 		{
-			ephemeralPrivateKey ??= CryptoIdentity.GenerateEphemeralKeyPair();
-			var sharedSecret = CryptoIdentity.ComputeX25519SharedSecret(ephemeralPrivateKey, keyExchangeBytes);
+			if (keyExchangeBytes == null || keyExchangeBytes.Length != CryptoIdentity.KeyExchangePublicKeySize) {
+				throw new ArgumentException($"Invalid X25519 public key length ({keyExchangeBytes?.Length ?? 0}).", nameof(keyExchangeBytes));
+			}
 
-			var myId = Network.Core.MyNodeID;
-			var peerId = NodeID;
-			var saltStr = string.CompareOrdinal(myId, peerId) <= 0 ? $"{myId}|{peerId}" : $"{peerId}|{myId}";
-			var salt = Encoding.UTF8.GetBytes(saltStr);
+			lock (keyLock) {
+				ephemeralPrivateKey ??= CryptoIdentity.GenerateEphemeralKeyPair();
+				var sharedSecret = CryptoIdentity.ComputeX25519SharedSecret(ephemeralPrivateKey, keyExchangeBytes);
 
-			sessionKeyBytes = CryptoIdentity.DeriveKeyHkdf(sharedSecret, salt, E2EHkdfInfo, CryptoIdentity.SymmetricKeySize);
-			LocalHasKey = true;
+				var myId = Network.Core.MyNodeID;
+				var peerId = NodeID;
+				var iAmLower = string.CompareOrdinal(myId, peerId) <= 0;
+				var saltStr = iAmLower ? $"{myId}|{peerId}" : $"{peerId}|{myId}";
+				var salt = Encoding.UTF8.GetBytes(saltStr);
+
+				var lowToHigh = CryptoIdentity.DeriveKeyHkdf(sharedSecret, salt, E2ELowToHighInfo, CryptoIdentity.SymmetricKeySize);
+				var highToLow = CryptoIdentity.DeriveKeyHkdf(sharedSecret, salt, E2EHighToLowInfo, CryptoIdentity.SymmetricKeySize);
+
+				sendSessionKeyBytes = iAmLower ? lowToHigh : highToLow;
+				recvSessionKeyBytes = iAmLower ? highToLow : lowToHigh;
+				e2eSendCounter = 0;
+				LocalHasKey = true;
+			}
+		}
+
+		internal byte[] NextE2ENonce()
+		{
+			lock (keyLock) {
+				var counter = ++e2eSendCounter;
+				var nonce = new byte[CryptoIdentity.NonceSize];
+				// First 4 random bytes + 8-byte monotonic counter -> collision-free even across session restarts
+				var prefix = System.Security.Cryptography.RandomNumberGenerator.GetBytes(4);
+				Buffer.BlockCopy(prefix, 0, nonce, 0, 4);
+				System.Buffers.Binary.BinaryPrimitives.WriteUInt64LittleEndian(nonce.AsSpan(4, 8), counter);
+				return nonce;
+			}
 		}
 
 		public byte[] EncryptSessionData(byte[] plaintext, byte[] nonce12, byte[] associatedData)
 		{
-			if (sessionKeyBytes == null) {
+			byte[] key;
+			lock (keyLock) {
+				key = sendSessionKeyBytes;
+			}
+			if (key == null) {
 				throw new InvalidOperationException("No E2E session key established for " + ToString());
 			}
-			return CryptoIdentity.EncryptChaChaPoly(sessionKeyBytes, nonce12, plaintext, associatedData);
+			return CryptoIdentity.EncryptChaChaPoly(key, nonce12, plaintext, associatedData);
 		}
 
 		public byte[] DecryptSessionData(byte[] ciphertextWithTag, byte[] nonce12, byte[] associatedData)
 		{
-			if (sessionKeyBytes == null) {
+			byte[] key;
+			lock (keyLock) {
+				key = recvSessionKeyBytes;
+			}
+			if (key == null) {
 				throw new InvalidOperationException("No E2E session key established for " + ToString());
 			}
-			return CryptoIdentity.DecryptChaChaPoly(sessionKeyBytes, nonce12, ciphertextWithTag, associatedData);
+			return CryptoIdentity.DecryptChaChaPoly(key, nonce12, ciphertextWithTag, associatedData);
 		}
 
 		public void ClearSessionKey()
 		{
-			LocalHasKey = false;
-			RemoteHasKey = false;
-			SentKeyExchange = false;
-			SessionKeyDataHash = string.Empty;
-			sessionKeyBytes = null;
-			ephemeralPrivateKey = CryptoIdentity.GenerateEphemeralKeyPair();
+			lock (keyLock) {
+				LocalHasKey = false;
+				RemoteHasKey = false;
+				SentKeyExchange = false;
+				SessionKeyDataHash = string.Empty;
+				sendSessionKeyBytes = null;
+				recvSessionKeyBytes = null;
+				e2eSendCounter = 0;
+				ephemeralPrivateKey = CryptoIdentity.GenerateEphemeralKeyPair();
 
-			sharedBytes = 0;
-			sharedFiles = 0;
+				sharedBytes = 0;
+				sharedFiles = 0;
+			}
 		}
 
 		public bool IsConnectedLocally {

@@ -13,10 +13,12 @@ namespace Meshwork.Client.Console
 			settings.FileName = fileName;
 
 			System.Console.Write("NickName = ");
-			settings.NickName = System.Console.ReadLine();
+			var nickName = System.Console.ReadLine()?.Trim();
+			settings.NickName = string.IsNullOrEmpty(nickName) ? Environment.UserName : nickName;
 
 			System.Console.Write("\nReal Name = ");
-			settings.RealName = System.Console.ReadLine();
+			var realName = System.Console.ReadLine()?.Trim();
+			settings.RealName = string.IsNullOrEmpty(realName) ? settings.NickName : realName;
 
 			System.Console.Write("\nGenerating Ed25519 keypair....");
 
@@ -28,7 +30,8 @@ namespace Meshwork.Client.Console
 			var networkInfo = new NetworkInfo();
 
 			System.Console.Write("Network Name = ");
-			networkInfo.NetworkName = System.Console.ReadLine();
+			var networkName = System.Console.ReadLine()?.Trim();
+			networkInfo.NetworkName = string.IsNullOrEmpty(networkName) ? "Default Network" : networkName;
 
 			settings.Networks.Add(networkInfo);
 

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Security.Cryptography;
 using Meshwork.Backend.Core;
 using Meshwork.Backend.Core.Protocol;
 using Meshwork.Backend.Feature.FileBrowsing.Filesystem;
@@ -11,9 +12,14 @@ namespace Meshwork.Backend.Feature.FileTransfer.Chunked
 {
     internal class ChunkedFileTransfer : FileTransferBase
     {
+        private const int MaxPieceRetries = 3;
+
         private readonly Core.Core core;
         private readonly object syncLock = new object();
         private readonly HashSet<int> receivedPieces = new HashSet<int>();
+        private readonly HashSet<int> inFlightPieces = new HashSet<int>();
+        private readonly HashSet<int> uploadedPieces = new HashSet<int>();
+        private readonly Dictionary<int, int> pieceRetryCounts = new Dictionary<int, int>();
         private readonly DateTime startedAt = DateTime.UtcNow;
 
         private FileTransferStatus status = FileTransferStatus.Queued;
@@ -24,6 +30,7 @@ namespace Meshwork.Backend.Feature.FileTransfer.Chunked
         private string tempFilePath;
         private string completedFilePath;
         private bool startCalled;
+        private bool tempFileInitialized;
 
         public ChunkedFileTransfer(Core.Core core, IFile file)
         {
@@ -102,11 +109,14 @@ namespace Meshwork.Backend.Feature.FileTransfer.Chunked
         {
             lock (syncLock) {
                 startCalled = true;
-                if (status == FileTransferStatus.Completed) {
+                if (status == FileTransferStatus.Completed || status == FileTransferStatus.Canceled) {
                     return;
                 }
 
                 if (file is LocalFile localFile) {
+                    if (status == FileTransferStatus.Transfering) {
+                        return;
+                    }
                     if (localFile.Pieces == null || localFile.Pieces.Length == 0) {
                         status = FileTransferStatus.Hashing;
                         core.ShareHasher.HashFile(localFile, _ => DetailsReceived());
@@ -114,16 +124,20 @@ namespace Meshwork.Backend.Feature.FileTransfer.Chunked
                         DetailsReceived();
                     }
                 } else if (file is RemoteFile remoteFile) {
-                    status = FileTransferStatus.WaitingForInfo;
+                    var alreadyActive = status == FileTransferStatus.Transfering || status == FileTransferStatus.Paused;
+                    if (!alreadyActive) {
+                        status = FileTransferStatus.WaitingForInfo;
+                    }
+
                     foreach (ChunkedFileTransferPeer peer in peers.ToArray()) {
-                        if (peer.Node.NodeID != core.MyNodeID) {
+                        if (peer.Node.NodeID != core.MyNodeID && peer.Status == FileTransferPeerStatus.Queued) {
                             peer.SetState(FileTransferPeerStatus.Connecting);
                             peer.Network.SendRoutedMessage(
                                 peer.Network.MessageBuilder.CreateRequestFileMessage(peer.Node, this));
                         }
                     }
 
-                    if (remoteFile.Pieces != null && remoteFile.Pieces.Length > 0) {
+                    if (!alreadyActive && remoteFile.Pieces != null && remoteFile.Pieces.Length > 0) {
                         DetailsReceived();
                     }
                 }
@@ -138,15 +152,20 @@ namespace Meshwork.Backend.Feature.FileTransfer.Chunked
                 }
 
                 if (file is LocalFile localFile) {
-                    status = FileTransferStatus.Transfering;
                     foreach (ChunkedFileTransferPeer peer in peers.ToArray()) {
-                        peer.SetState(FileTransferPeerStatus.Transfering);
+                        peer.SetState(localFile.Size == 0 ? FileTransferPeerStatus.Completed : FileTransferPeerStatus.Transfering);
                         peer.Network.SendFileDetails(peer.Node, localFile);
                     }
+                    status = localFile.Size == 0 ? FileTransferStatus.Completed : FileTransferStatus.Transfering;
                     return;
                 }
 
                 if (file is RemoteFile remoteFile) {
+                    if (remoteFile.Size < 0) {
+                        FailTransferLocked("Invalid negative remote file size.");
+                        return;
+                    }
+
                     var completedDir = string.IsNullOrWhiteSpace(core.Settings.CompletedDownloadDir)
                         ? Path.Combine(core.Settings.DataPath ?? Path.GetTempPath(), "Downloads")
                         : core.Settings.CompletedDownloadDir;
@@ -158,10 +177,21 @@ namespace Meshwork.Backend.Feature.FileTransfer.Chunked
                     Directory.CreateDirectory(incompleteDir);
 
                     var safeName = Path.GetFileName(remoteFile.Name);
-                    completedFilePath = Path.Combine(completedDir, safeName);
-                    tempFilePath = Path.Combine(incompleteDir, $"{Id}_{safeName}.part");
+                    if (string.IsNullOrWhiteSpace(safeName) || safeName == "." || safeName == "..") {
+                        FailTransferLocked("Invalid remote file name.");
+                        return;
+                    }
 
-                    if (remoteFile.Size == 0 || remoteFile.Pieces == null || remoteFile.Pieces.Length == 0) {
+                    completedFilePath ??= Path.Combine(completedDir, safeName);
+                    tempFilePath ??= Path.Combine(incompleteDir, $"{Id}_{safeName}.part");
+
+                    if (remoteFile.Size == 0) {
+                        var emptyHash = Common.Utils.SHA256Str(Array.Empty<byte>());
+                        if (!string.IsNullOrEmpty(remoteFile.InfoHash) &&
+                            !string.Equals(emptyHash, remoteFile.InfoHash, StringComparison.OrdinalIgnoreCase)) {
+                            FailTransferLocked("Zero-byte file InfoHash mismatch.");
+                            return;
+                        }
                         System.IO.File.WriteAllBytes(completedFilePath, Array.Empty<byte>());
                         status = FileTransferStatus.Completed;
                         foreach (ChunkedFileTransferPeer peer in peers.ToArray()) {
@@ -170,12 +200,31 @@ namespace Meshwork.Backend.Feature.FileTransfer.Chunked
                         return;
                     }
 
-                    using (var fs = new FileStream(tempFilePath, FileMode.Create, FileAccess.Write, FileShare.ReadWrite)) {
-                        fs.SetLength(remoteFile.Size);
+                    if (remoteFile.Pieces == null || remoteFile.Pieces.Length == 0) {
+                        FailTransferLocked("Remote file metadata is missing piece hashes.");
+                        return;
                     }
 
-                    status = FileTransferStatus.Transfering;
-                    RequestNextChunkLocked(remoteFile);
+                    var pieceLen = remoteFile.PieceLength > 0 ? remoteFile.PieceLength : ShareHasher.DefaultPieceLength;
+                    var expectedPieceCount = (remoteFile.Size + pieceLen - 1) / pieceLen;
+                    if (expectedPieceCount != remoteFile.Pieces.Length) {
+                        FailTransferLocked($"Piece count mismatch (expected {expectedPieceCount}, got {remoteFile.Pieces.Length}).");
+                        return;
+                    }
+
+                    if (!tempFileInitialized) {
+                        using (var fs = new FileStream(tempFilePath, FileMode.OpenOrCreate, FileAccess.Write, FileShare.ReadWrite)) {
+                            if (fs.Length != remoteFile.Size) {
+                                fs.SetLength(remoteFile.Size);
+                            }
+                        }
+                        tempFileInitialized = true;
+                    }
+
+                    if (status != FileTransferStatus.Paused) {
+                        status = FileTransferStatus.Transfering;
+                        RequestNextChunkLocked(remoteFile);
+                    }
                 }
             }
         }
@@ -183,45 +232,62 @@ namespace Meshwork.Backend.Feature.FileTransfer.Chunked
         internal void HandleChunkData(Network network, Node sender, FileChunkDataInfo chunkInfo)
         {
             lock (syncLock) {
-                if (status == FileTransferStatus.Canceled || status == FileTransferStatus.Completed) {
+                if (status == FileTransferStatus.Canceled || status == FileTransferStatus.Completed || status == FileTransferStatus.Error) {
                     return;
                 }
-                if (!(file is RemoteFile remoteFile)) {
+                if (!(file is RemoteFile remoteFile) || !tempFileInitialized) {
                     return;
                 }
                 if (remoteFile.Pieces == null || chunkInfo.PieceIndex < 0 || chunkInfo.PieceIndex >= remoteFile.Pieces.Length) {
                     return;
                 }
-                if (receivedPieces.Contains(chunkInfo.PieceIndex)) {
-                    return;
-                }
 
-                var actualHash = Common.Utils.SHA256Str(chunkInfo.Data ?? Array.Empty<byte>());
-                var expectedHash = remoteFile.Pieces[chunkInfo.PieceIndex];
-                if (!string.Equals(actualHash, expectedHash, StringComparison.OrdinalIgnoreCase)) {
-                    statusDetail = $"Hash mismatch on piece {chunkInfo.PieceIndex}";
-                    status = FileTransferStatus.Error;
-                    LoggingService.LogError("Chunk hash mismatch on transfer {0} piece {1}", Id, chunkInfo.PieceIndex);
+                inFlightPieces.Remove(chunkInfo.PieceIndex);
+
+                if (receivedPieces.Contains(chunkInfo.PieceIndex)) {
                     return;
                 }
 
                 var pieceLen = remoteFile.PieceLength > 0 ? remoteFile.PieceLength : ShareHasher.DefaultPieceLength;
                 var offset = (long)chunkInfo.PieceIndex * pieceLen;
+                var expectedLen = (int)Math.Min(pieceLen, remoteFile.Size - offset);
+                var data = chunkInfo.Data ?? Array.Empty<byte>();
+                if (offset < 0 || offset + expectedLen > remoteFile.Size || data.Length != expectedLen) {
+                    HandleBadPieceLocked(remoteFile, chunkInfo.PieceIndex, $"Invalid chunk length on piece {chunkInfo.PieceIndex} (expected {expectedLen}, got {data.Length}).");
+                    return;
+                }
+
+                var actualHash = Common.Utils.SHA256Str(data);
+                var expectedHash = remoteFile.Pieces[chunkInfo.PieceIndex];
+                if (!string.Equals(actualHash, expectedHash, StringComparison.OrdinalIgnoreCase)) {
+                    HandleBadPieceLocked(remoteFile, chunkInfo.PieceIndex, $"Hash mismatch on piece {chunkInfo.PieceIndex}.");
+                    return;
+                }
+
                 using (var fs = new FileStream(tempFilePath, FileMode.Open, FileAccess.Write, FileShare.ReadWrite)) {
                     fs.Seek(offset, SeekOrigin.Begin);
-                    fs.Write(chunkInfo.Data, 0, chunkInfo.Data.Length);
+                    fs.Write(data, 0, data.Length);
                 }
 
                 receivedPieces.Add(chunkInfo.PieceIndex);
-                bytesDownloaded += (ulong)chunkInfo.Data.Length;
+                bytesDownloaded += (ulong)data.Length;
 
                 var peer = peers.OfType<ChunkedFileTransferPeer>().FirstOrDefault(p => p.Node.NodeID == sender.NodeID);
                 peer?.SetState(FileTransferPeerStatus.Transfering, Progress, TotalDownloadSpeed, 0);
 
                 if (receivedPieces.Count >= remoteFile.Pieces.Length) {
-                    if (System.IO.File.Exists(completedFilePath)) {
-                        System.IO.File.Delete(completedFilePath);
+                    // Verify full-file SHA-256 InfoHash before promoting temp file
+                    if (!string.IsNullOrEmpty(remoteFile.InfoHash)) {
+                        using var verifyStream = new FileStream(tempFilePath, FileMode.Open, FileAccess.Read, FileShare.Read);
+                        var fullHash = Convert.ToHexString(SHA256.HashData(verifyStream));
+                        if (!string.Equals(fullHash, remoteFile.InfoHash, StringComparison.OrdinalIgnoreCase)) {
+                            FailTransferLocked("Full-file SHA-256 InfoHash verification failed.");
+                            return;
+                        }
                     }
+
+                    var finalPath = ResolveNonClobberingPath(completedFilePath);
+                    completedFilePath = finalPath;
                     System.IO.File.Move(tempFilePath, completedFilePath);
                     status = FileTransferStatus.Completed;
                     peer?.SetState(FileTransferPeerStatus.Completed, 100.0);
@@ -235,9 +301,62 @@ namespace Meshwork.Backend.Feature.FileTransfer.Chunked
             }
         }
 
-        internal void RecordUploadedBytes(Node receiver, int count)
+        private void HandleBadPieceLocked(RemoteFile remoteFile, int pieceIndex, string reason)
+        {
+            pieceRetryCounts.TryGetValue(pieceIndex, out var attempts);
+            attempts++;
+            pieceRetryCounts[pieceIndex] = attempts;
+            LoggingService.LogWarning("Transfer {0}: {1} (attempt {2}/{3})", Id, reason, attempts, MaxPieceRetries);
+
+            if (attempts >= MaxPieceRetries || peers.Count == 0) {
+                FailTransferLocked(reason);
+                return;
+            }
+
+            if (status == FileTransferStatus.Transfering) {
+                RequestPieceFromPeerLocked(remoteFile, pieceIndex, attempts);
+            }
+        }
+
+        private void FailTransferLocked(string detail)
+        {
+            statusDetail = detail;
+            status = FileTransferStatus.Error;
+            inFlightPieces.Clear();
+            DeleteTempFileSafe();
+            LoggingService.LogError("Transfer {0} failed: {1}", Id, detail);
+        }
+
+        private void DeleteTempFileSafe()
+        {
+            if (!string.IsNullOrEmpty(tempFilePath) && System.IO.File.Exists(tempFilePath)) {
+                try { System.IO.File.Delete(tempFilePath); } catch { }
+            }
+        }
+
+        private static string ResolveNonClobberingPath(string targetPath)
+        {
+            if (!System.IO.File.Exists(targetPath)) {
+                return targetPath;
+            }
+            var dir = Path.GetDirectoryName(targetPath) ?? string.Empty;
+            var stem = Path.GetFileNameWithoutExtension(targetPath);
+            var ext = Path.GetExtension(targetPath);
+            for (var i = 1; i < 10_000; i++) {
+                var candidate = Path.Combine(dir, $"{stem} ({i}){ext}");
+                if (!System.IO.File.Exists(candidate)) {
+                    return candidate;
+                }
+            }
+            return Path.Combine(dir, $"{stem}_{Guid.NewGuid():N}{ext}");
+        }
+
+        internal void RecordUploadedBytes(Node receiver, int pieceIndex, int count)
         {
             lock (syncLock) {
+                if (!uploadedPieces.Add(pieceIndex)) {
+                    return;
+                }
                 bytesUploaded += (ulong)count;
                 var peer = peers.OfType<ChunkedFileTransferPeer>().FirstOrDefault(p => p.Node.NodeID == receiver.NodeID);
                 if (bytesUploaded >= (ulong)file.Size) {
@@ -257,24 +376,29 @@ namespace Meshwork.Backend.Feature.FileTransfer.Chunked
             }
 
             for (var i = 0; i < remoteFile.Pieces.Length; i++) {
-                if (!receivedPieces.Contains(i)) {
-                    var peer = (ChunkedFileTransferPeer)peers[i % peers.Count];
-                    peer.SetState(FileTransferPeerStatus.Transfering);
-                    peer.Network.SendRoutedMessage(
-                        peer.Network.MessageBuilder.CreateRequestFileChunkMessage(
-                            peer.Node, remoteFile.RemoteFullPath, Id, i));
+                if (!receivedPieces.Contains(i) && !inFlightPieces.Contains(i)) {
+                    RequestPieceFromPeerLocked(remoteFile, i, 0);
                     return;
                 }
             }
+        }
+
+        private void RequestPieceFromPeerLocked(RemoteFile remoteFile, int pieceIndex, int retryOffset)
+        {
+            inFlightPieces.Add(pieceIndex);
+            var peer = (ChunkedFileTransferPeer)peers[(pieceIndex + retryOffset) % peers.Count];
+            peer.SetState(FileTransferPeerStatus.Transfering);
+            peer.Network.SendRoutedMessage(
+                peer.Network.MessageBuilder.CreateRequestFileChunkMessage(
+                    peer.Node, remoteFile.RemoteFullPath, Id, pieceIndex));
         }
 
         public override void Cancel()
         {
             lock (syncLock) {
                 status = FileTransferStatus.Canceled;
-                if (!string.IsNullOrEmpty(tempFilePath) && System.IO.File.Exists(tempFilePath)) {
-                    try { System.IO.File.Delete(tempFilePath); } catch { }
-                }
+                inFlightPieces.Clear();
+                DeleteTempFileSafe();
             }
         }
 
@@ -292,7 +416,7 @@ namespace Meshwork.Backend.Feature.FileTransfer.Chunked
             lock (syncLock) {
                 if (status == FileTransferStatus.Paused) {
                     status = FileTransferStatus.Transfering;
-                    if (file is RemoteFile remoteFile) {
+                    if (file is RemoteFile remoteFile && tempFileInitialized) {
                         RequestNextChunkLocked(remoteFile);
                     }
                 }
@@ -302,8 +426,7 @@ namespace Meshwork.Backend.Feature.FileTransfer.Chunked
         public override void ErrorReceived(Node node, FileTransferError error)
         {
             lock (syncLock) {
-                statusDetail = error?.Message ?? "Transfer error";
-                status = FileTransferStatus.Error;
+                FailTransferLocked(error?.Message ?? "Transfer error");
             }
         }
     }

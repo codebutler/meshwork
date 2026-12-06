@@ -100,12 +100,13 @@ namespace Meshwork.Backend.Feature.FileSearch
 		
 		public void Repeat ()
 		{
-			id = new Random().Next();
-			results.Clear();
-			allFileResults.Clear();
+			id = Random.Shared.Next();
+			lock (results) {
+				results.Clear();
+				allFileResults.Clear();
+			}
 			
-			if (ClearedResults != null)
-				ClearedResults(this, EventArgs.Empty);
+			ClearedResults?.Invoke(this, EventArgs.Empty);
 			
 			foreach (var network in core.Networks) {
 				if (networkIds.Count == 0 || networkIds.IndexOf(network.NetworkID) > -1) { 
@@ -117,15 +118,18 @@ namespace Meshwork.Backend.Feature.FileSearch
 	    [DontSerialize]
 	    public IList<SearchResult> Results {
 			get {
-				return results.AsReadOnly();
+				lock (results) {
+					return results.ToArray();
+				}
 			}
 		}
 
 	    [DontSerialize]
 	    public ReadOnlyDictionary<string,List<SearchResult>> AllFileResults {
 			get {
-				// XXX: Can we make the List<SearchResult> readonly too?
-				return new ReadOnlyDictionary<string,List<SearchResult>>(allFileResults);
+				lock (results) {
+					return new ReadOnlyDictionary<string,List<SearchResult>>(new Dictionary<string, List<SearchResult>>(allFileResults));
+				}
 			}
 		}
 
@@ -137,25 +141,39 @@ namespace Meshwork.Backend.Feature.FileSearch
 				throw new ArgumentException("Results are for a different search.");
 			}
 
-			foreach (var dir in resultInfo.Directories) {
-				var directoryResult = new SearchResult(this, node, dir);
-				results.Add(directoryResult);
-				newResults.Add(directoryResult);
-			}
-
-			foreach (var file in resultInfo.Files) {
-				var result = new SearchResult(this, node, file);
-				results.Add(result);
-				newResults.Add(result);
-
-				if (!allFileResults.ContainsKey(file.InfoHash)) {
-					allFileResults[file.InfoHash] = new List<SearchResult>();
+			lock (results) {
+				if (resultInfo.Directories != null) {
+					foreach (var dir in resultInfo.Directories) {
+						if (string.IsNullOrWhiteSpace(dir)) {
+							continue;
+						}
+						var directoryResult = new SearchResult(this, node, dir);
+						results.Add(directoryResult);
+						newResults.Add(directoryResult);
+					}
 				}
-				allFileResults[file.InfoHash].Add(result);
+
+				if (resultInfo.Files != null) {
+					foreach (var file in resultInfo.Files) {
+						if (file == null || string.IsNullOrWhiteSpace(file.Name)) {
+							continue;
+						}
+						var result = new SearchResult(this, node, file);
+						results.Add(result);
+						newResults.Add(result);
+
+						if (!string.IsNullOrEmpty(file.InfoHash)) {
+							if (!allFileResults.ContainsKey(file.InfoHash)) {
+								allFileResults[file.InfoHash] = new List<SearchResult>();
+							}
+							allFileResults[file.InfoHash].Add(result);
+						}
+					}
+				}
 			}
 			
-			if (NewResults != null) {
-				NewResults(this, newResults.ToArray());
+			if (newResults.Count > 0) {
+				NewResults?.Invoke(this, newResults.ToArray());
 			}
 		}
 

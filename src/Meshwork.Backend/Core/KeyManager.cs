@@ -29,6 +29,11 @@ namespace Meshwork.Backend.Core
 
             var generated = CryptoIdentity.Generate();
             settings.PrivateKey = generated.ExportPrivateKeyBase64();
+            try {
+                settings.SaveSettings();
+            } catch (Exception ex) {
+                LoggingService.LogWarning("Could not immediately persist newly generated private key: {0}", ex.Message);
+            }
             return generated;
         }
 

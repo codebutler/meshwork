@@ -12,6 +12,7 @@ namespace Meshwork.Backend.Core
 	[Union(6, typeof(DirectoryNotFoundError))]
 	[Union(7, typeof(FileNotFoundError))]
 	[Union(8, typeof(NotTrustedError))]
+	[Union(9, typeof(ChunkTransferError))]
 	public interface IMeshworkError
 	{
 		string Message { get; }
@@ -172,5 +173,18 @@ namespace Meshwork.Backend.Core
 		[IgnoreMember]
 		public override string Message =>
 			"I ignored a message from you because you are not in my trusted nodes list.";
+	}
+
+	[MessagePackObject(true)]
+	public class ChunkTransferError : FileTransferError
+	{
+		public ChunkTransferError()
+		{
+		}
+
+		public ChunkTransferError(string message, string transferId) : base(transferId)
+		{
+			MessageText = message;
+		}
 	}
 }

@@ -37,30 +37,64 @@ namespace Meshwork.Backend.Feature.FileIndexing
 		public ShareWatcher (Core.Core core)
 		{
 		    this.core = core;
-		    changedFilesThread = new Thread(ChangedFileWatcher);
 		}
 
 		public void Start ()
 		{
+			if (running || OperatingSystem.IsBrowser()) {
+				return;
+			}
 			running = true;
+			changedFilesThread = new Thread(ChangedFileWatcher) {
+				IsBackground = true
+			};
 			changedFilesThread.Start();
-			foreach (var path in core.Settings.SharedDirectories) {
-				var watcher = new FileSystemWatcher(path);
-				watcher.IncludeSubdirectories = true;
-				watcher.Created += watcher_Changed;
-				watcher.Changed += watcher_Changed;
-				watcher.Deleted += watcher_Deleted;
-				watchers.Add(path, watcher);
-				watcher.EnableRaisingEvents = true;
+
+			lock (watchers) {
+				foreach (var path in core.Settings.SharedDirectories) {
+					if (string.IsNullOrWhiteSpace(path) || !Directory.Exists(path) || watchers.ContainsKey(path)) {
+						continue;
+					}
+					try {
+						var watcher = new FileSystemWatcher(path) {
+							IncludeSubdirectories = true
+						};
+						watcher.Created += watcher_Changed;
+						watcher.Changed += watcher_Changed;
+						watcher.Deleted += watcher_Deleted;
+						watchers.Add(path, watcher);
+						watcher.EnableRaisingEvents = true;
+					} catch (Exception ex) {
+						LoggingService.LogWarning("Could not watch shared directory {0}: {1}", path, ex.Message);
+					}
+				}
 			}
 		}
 
 		public void Stop ()
 		{
 			running = false;
-			if (changedFilesThread.IsAlive) {
-				changedFilesThread.Join();
+			mutex.Set();
+
+			lock (watchers) {
+				foreach (var watcher in watchers.Values) {
+					try {
+						watcher.EnableRaisingEvents = false;
+						watcher.Created -= watcher_Changed;
+						watcher.Changed -= watcher_Changed;
+						watcher.Deleted -= watcher_Deleted;
+						watcher.Dispose();
+					} catch {
+					}
+				}
+				watchers.Clear();
 			}
+
+			var t = changedFilesThread;
+			if (t != null && t.IsAlive) {
+				t.Join(TimeSpan.FromSeconds(2));
+			}
+			changedFilesThread = null;
 		}
 
 		private void watcher_Changed (object sender, FileSystemEventArgs args)
@@ -100,16 +134,27 @@ namespace Meshwork.Backend.Feature.FileIndexing
 					} else {
 						Thread.Sleep(1000);
 					}
+					if (!running) {
+						break;
+					}
 					lock (changedFiles) {
 						var toRemove = new List<string>();
 						foreach (var pair in changedFiles) {
 							if ((DateTime.Now - pair.Value.LastChangeSeen).TotalSeconds >= 5) {
-								var size = new FileInfo(pair.Key).Length;
-								if (size == pair.Value.FileSize) {
-									HandleFileChanged(pair.Key);
+								try {
+									if (!File.Exists(pair.Key)) {
+										toRemove.Add(pair.Key);
+										continue;
+									}
+									var size = new FileInfo(pair.Key).Length;
+									if (size == pair.Value.FileSize) {
+										HandleFileChanged(pair.Key);
+										toRemove.Add(pair.Key);
+									} else {
+										pair.Value.FileSize = size;
+									}
+								} catch (IOException) {
 									toRemove.Add(pair.Key);
-								} else {
-									pair.Value.FileSize = size;
 								}
 							}
 						}
@@ -149,17 +194,20 @@ namespace Meshwork.Backend.Feature.FileIndexing
 
 		private void HandleFileChanged (string path)
 		{
+			if (!File.Exists(path)) {
+				return;
+			}
 			var info = new FileInfo(path);
 			IDirectoryItem item = GetFromLocalPath(path);
 
 			if (item == null) {
-				// New File!
 				var parentDirectory = GetParentDirectory(info);
-
-				LoggingService.LogDebug("NEW FILE!! IN " + parentDirectory.FullPath);
-			} else {
-				// Updated File!
-				LoggingService.LogWarning("NOTE: Changed file detected, however handling this is not currently supported. Path: {0}", item.FullPath);
+				if (parentDirectory != null && !info.Name.StartsWith(".", StringComparison.Ordinal)) {
+					var newFile = parentDirectory.CreateFile(info);
+					core.ShareHasher.HashFile(newFile);
+				}
+			} else if (item is LocalFile existingFile) {
+				core.ShareHasher.HashFile(existingFile);
 			}
 		}
 

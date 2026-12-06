@@ -85,16 +85,27 @@ namespace Meshwork.Library.Hyena.Query
             return root.Trim ();
         }
         
+        private const int MaxParenDepth = 32;
+        private int currentDepth;
+
         private void DepthPush ()
         {
+            if (currentDepth >= MaxParenDepth) {
+                return;
+            }
+            currentDepth++;
             current_parent = new QueryListNode (Keyword.And, current_parent);
         }
         
         private void DepthPop ()
         {
             // Avoid trying to pop more than is possible
-            if (current_parent.Parent != null)
+            if (current_parent.Parent != null) {
                 current_parent = current_parent.Parent;
+                if (currentDepth > 0) {
+                    currentDepth--;
+                }
+            }
         }
         
         private void NodePush (QueryNode node)

@@ -30,14 +30,15 @@ namespace Meshwork.Backend.Core.Transport.WebRtc
             private readonly List<RTCIceCandidateInit> pendingRemoteCandidates = new List<RTCIceCandidateInit>();
             private bool remoteDescriptionSet;
             private RTCDataChannel dataChannel;
-            private bool disposed;
+            private int openNotified;
+            private volatile bool disposed;
 
             public event Action<byte[]> DataReceived;
             public event Action DataChannelOpened;
             public event Action<string> ConnectionClosed;
             public event Action<string, string, ushort?> LocalIceCandidateGenerated;
 
-            public bool IsOpen => dataChannel != null && dataChannel.readyState == RTCDataChannelState.open;
+            public bool IsOpen => !disposed && dataChannel != null && dataChannel.readyState == RTCDataChannelState.open;
             public string PeerLabel { get; }
 
             public SipSorceryPeerConnection(bool isOfferer, string peerLabel, IReadOnlyList<string> iceServers, IPAddress bindAddress)
@@ -48,8 +49,6 @@ namespace Meshwork.Backend.Core.Transport.WebRtc
                 var config = new RTCConfiguration();
                 if (bindAddress != null) {
                     config.X_BindAddress = bindAddress;
-                } else if (iceServers == null || iceServers.Count == 0) {
-                    config.X_BindAddress = IPAddress.Loopback;
                 }
 
                 if (iceServers != null && iceServers.Count > 0) {
@@ -61,37 +60,51 @@ namespace Meshwork.Backend.Core.Transport.WebRtc
 
                 pc = new RTCPeerConnection(config);
                 pc.onicecandidate += candidate => {
-                    if (candidate != null && !string.IsNullOrEmpty(candidate.candidate)) {
+                    if (!disposed && candidate != null && !string.IsNullOrEmpty(candidate.candidate)) {
                         LocalIceCandidateGenerated?.Invoke(candidate.candidate, candidate.sdpMid, candidate.sdpMLineIndex);
                     }
                 };
                 pc.onconnectionstatechange += state => {
-                    if (state == RTCPeerConnectionState.failed || state == RTCPeerConnectionState.closed) {
+                    if (!disposed && (state == RTCPeerConnectionState.failed || state == RTCPeerConnectionState.closed)) {
                         ConnectionClosed?.Invoke($"WebRTC connection {state}");
                     }
                 };
                 pc.ondatachannel += AttachChannel;
             }
 
+            private void NotifyOpenedOnce()
+            {
+                if (!disposed && Interlocked.Exchange(ref openNotified, 1) == 0) {
+                    DataChannelOpened?.Invoke();
+                }
+            }
+
             private void AttachChannel(RTCDataChannel channel)
             {
                 dataChannel = channel;
-                channel.onopen += () => DataChannelOpened?.Invoke();
+                channel.onopen += NotifyOpenedOnce;
                 channel.onmessage += (_, _, data) => {
-                    if (data != null && data.Length > 0) {
+                    if (!disposed && data != null && data.Length > 0) {
                         DataReceived?.Invoke(data);
                     }
                 };
-                channel.onclose += () => ConnectionClosed?.Invoke("Data channel closed");
-                channel.onerror += err => ConnectionClosed?.Invoke(err ?? "Data channel error");
+                channel.onclose += () => {
+                    if (!disposed) ConnectionClosed?.Invoke("Data channel closed");
+                };
+                channel.onerror += err => {
+                    if (!disposed) ConnectionClosed?.Invoke(err ?? "Data channel error");
+                };
 
                 if (channel.readyState == RTCDataChannelState.open) {
-                    DataChannelOpened?.Invoke();
+                    NotifyOpenedOnce();
                 }
             }
 
             private void FlushPendingRemoteCandidates()
             {
+                if (disposed) {
+                    return;
+                }
                 List<RTCIceCandidateInit> queued;
                 lock (candidateLock) {
                     remoteDescriptionSet = true;
@@ -99,12 +112,15 @@ namespace Meshwork.Backend.Core.Transport.WebRtc
                     pendingRemoteCandidates.Clear();
                 }
                 foreach (var candidate in queued) {
-                    pc.addIceCandidate(candidate);
+                    if (!disposed) {
+                        pc.addIceCandidate(candidate);
+                    }
                 }
             }
 
             public async Task<string> CreateOfferAsync(CancellationToken ct = default)
             {
+                if (disposed) throw new ObjectDisposedException(nameof(SipSorceryPeerConnection));
                 if (isOfferer && dataChannel == null) {
                     var dc = await pc.createDataChannel("meshwork", new RTCDataChannelInit { ordered = true }).ConfigureAwait(false);
                     AttachChannel(dc);
@@ -116,6 +132,7 @@ namespace Meshwork.Backend.Core.Transport.WebRtc
 
             public async Task<string> CreateAnswerAsync(string remoteOfferSdp, CancellationToken ct = default)
             {
+                if (disposed) throw new ObjectDisposedException(nameof(SipSorceryPeerConnection));
                 var setRes = pc.setRemoteDescription(new RTCSessionDescriptionInit {
                     type = RTCSdpType.offer,
                     sdp = remoteOfferSdp
@@ -133,6 +150,7 @@ namespace Meshwork.Backend.Core.Transport.WebRtc
 
             public Task SetRemoteAnswerAsync(string remoteAnswerSdp, CancellationToken ct = default)
             {
+                if (disposed) throw new ObjectDisposedException(nameof(SipSorceryPeerConnection));
                 var setRes = pc.setRemoteDescription(new RTCSessionDescriptionInit {
                     type = RTCSdpType.answer,
                     sdp = remoteAnswerSdp
@@ -147,6 +165,9 @@ namespace Meshwork.Backend.Core.Transport.WebRtc
 
             public Task AddIceCandidateAsync(string candidate, string sdpMid, ushort? sdpMLineIndex, CancellationToken ct = default)
             {
+                if (disposed) {
+                    return Task.CompletedTask;
+                }
                 if (!string.IsNullOrWhiteSpace(candidate)) {
                     var init = new RTCIceCandidateInit {
                         candidate = candidate,
@@ -166,6 +187,9 @@ namespace Meshwork.Backend.Core.Transport.WebRtc
 
             public void SendData(byte[] data)
             {
+                if (disposed) {
+                    throw new ObjectDisposedException(nameof(SipSorceryPeerConnection));
+                }
                 var dc = dataChannel;
                 if (dc == null || dc.readyState != RTCDataChannelState.open) {
                     throw new InvalidOperationException("WebRTC data channel is not open.");

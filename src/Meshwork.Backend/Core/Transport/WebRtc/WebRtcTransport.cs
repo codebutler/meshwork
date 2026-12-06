@@ -24,13 +24,16 @@ namespace Meshwork.Backend.Core.Transport.WebRtc
     public class WebRtcTransport : TransportBase
     {
         private const int MaxDataChannelChunkSize = 16 * 1024;
+        private const int MaxReceiveBufferBytes = 16 * 1024 * 1024;
 
         private readonly IWebRtcPeerConnection peer;
         private readonly WebRtcEndPoint remoteEndPoint;
-        private readonly Queue<byte> receiveQueue = new Queue<byte>();
+        private readonly Queue<ArraySegment<byte>> receiveQueue = new Queue<ArraySegment<byte>>();
         private readonly object queueLock = new object();
-        private readonly ManualResetEventSlim dataAvailableEvent = new ManualResetEventSlim(false);
+        private readonly object sendLock = new object();
+        private readonly object receiveReadLock = new object();
         private readonly object disconnectLock = new object();
+        private int queuedBytes;
         private TransportCallback connectCallback;
 
         public WebRtcTransport(IWebRtcPeerConnection peer, bool incoming, ulong connectionType, string remotePeerLabel = null)
@@ -84,11 +87,23 @@ namespace Meshwork.Backend.Core.Transport.WebRtc
             if (data == null || data.Length == 0) {
                 return;
             }
+
+            bool overflow = false;
             lock (queueLock) {
-                foreach (var b in data) {
-                    receiveQueue.Enqueue(b);
+                if (transportState == TransportState.Disconnected) {
+                    return;
                 }
-                dataAvailableEvent.Set();
+                if (queuedBytes + data.Length > MaxReceiveBufferBytes) {
+                    overflow = true;
+                } else {
+                    receiveQueue.Enqueue(new ArraySegment<byte>(data, 0, data.Length));
+                    queuedBytes += data.Length;
+                    Monitor.PulseAll(queueLock);
+                }
+            }
+
+            if (overflow) {
+                Disconnect(new InvalidOperationException($"WebRTC receive buffer exceeded {MaxReceiveBufferBytes} bytes."));
             }
         }
 
@@ -99,24 +114,36 @@ namespace Meshwork.Backend.Core.Transport.WebRtc
 
         public override int Send(byte[] buffer, int offset, int size)
         {
-            if (transportState == TransportState.Disconnected) {
-                throw new InvalidOperationException("WebRTC transport is disconnected.");
-            }
             if (size <= 0) {
                 return 0;
             }
 
-            var remaining = size;
-            var pos = offset;
-            while (remaining > 0) {
-                var chunkLen = Math.Min(remaining, MaxDataChannelChunkSize);
-                var chunk = new byte[chunkLen];
-                Buffer.BlockCopy(buffer, pos, chunk, 0, chunkLen);
-                peer.SendData(chunk);
-                pos += chunkLen;
-                remaining -= chunkLen;
+            lock (sendLock) {
+                if (transportState == TransportState.Disconnected || !peer.IsOpen) {
+                    throw new InvalidOperationException("WebRTC transport is not open.");
+                }
+
+                var remaining = size;
+                var pos = offset;
+                var chunksSent = 0;
+                while (remaining > 0) {
+                    if (transportState == TransportState.Disconnected || !peer.IsOpen) {
+                        throw new InvalidOperationException("WebRTC data channel closed during send.");
+                    }
+                    var chunkLen = Math.Min(remaining, MaxDataChannelChunkSize);
+                    var chunk = new byte[chunkLen];
+                    Buffer.BlockCopy(buffer, pos, chunk, 0, chunkLen);
+                    peer.SendData(chunk);
+                    pos += chunkLen;
+                    remaining -= chunkLen;
+                    chunksSent++;
+                    // Gentle SCTP pacing on multi-chunk frames (>128 KB) to prevent browser/SCTP buffer exhaustion
+                    if (remaining > 0 && (chunksSent & 7) == 0) {
+                        Thread.Sleep(1);
+                    }
+                }
+                return size;
             }
-            return size;
         }
 
         public override int Receive(byte[] buffer, int offset, int size)
@@ -125,29 +152,48 @@ namespace Meshwork.Backend.Core.Transport.WebRtc
                 throw new ArgumentException("Cannot receive <= 0 bytes", nameof(size));
             }
 
-            var totalRead = 0;
-            while (totalRead < size) {
+            lock (receiveReadLock) {
+                var totalRead = 0;
                 lock (queueLock) {
-                    while (receiveQueue.Count > 0 && totalRead < size) {
-                        buffer[offset + totalRead] = receiveQueue.Dequeue();
-                        totalRead++;
-                    }
-                    if (receiveQueue.Count == 0) {
-                        dataAvailableEvent.Reset();
-                    }
-                }
+                    while (totalRead < size) {
+                        while (receiveQueue.Count > 0 && totalRead < size) {
+                            var seg = receiveQueue.Peek();
+                            var toCopy = Math.Min(seg.Count, size - totalRead);
+                            Buffer.BlockCopy(seg.Array!, seg.Offset, buffer, offset + totalRead, toCopy);
+                            totalRead += toCopy;
+                            queuedBytes -= toCopy;
 
-                if (totalRead >= size) {
-                    break;
-                }
-                if (transportState == TransportState.Disconnected) {
-                    return 0;
-                }
+                            if (toCopy == seg.Count) {
+                                receiveQueue.Dequeue();
+                            } else {
+                                // Replace front segment with remaining slice
+                                var remaining = new ArraySegment<byte>(seg.Array!, seg.Offset + toCopy, seg.Count - toCopy);
+                                receiveQueue.Dequeue();
+                                if (receiveQueue.Count == 0) {
+                                    receiveQueue.Enqueue(remaining);
+                                } else {
+                                    var rest = receiveQueue.ToArray();
+                                    receiveQueue.Clear();
+                                    receiveQueue.Enqueue(remaining);
+                                    foreach (var r in rest) {
+                                        receiveQueue.Enqueue(r);
+                                    }
+                                }
+                            }
+                        }
 
-                dataAvailableEvent.Wait(200);
+                        if (totalRead >= size) {
+                            break;
+                        }
+                        if (transportState == TransportState.Disconnected) {
+                            return 0;
+                        }
+
+                        Monitor.Wait(queueLock, 200);
+                    }
+                }
+                return totalRead;
             }
-
-            return totalRead;
         }
 
         public override void Disconnect()
@@ -162,7 +208,11 @@ namespace Meshwork.Backend.Core.Transport.WebRtc
                     return;
                 }
                 transportState = TransportState.Disconnected;
-                dataAvailableEvent.Set();
+                lock (queueLock) {
+                    receiveQueue.Clear();
+                    queuedBytes = 0;
+                    Monitor.PulseAll(queueLock);
+                }
             }
 
             try {

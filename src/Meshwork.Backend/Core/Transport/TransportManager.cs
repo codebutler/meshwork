@@ -72,11 +72,12 @@ namespace Meshwork.Backend.Core.Transport
 		internal void Add(ITransport transport, TransportCallback connectCallback)
 		{
 			try {
-				transport.Encryptor ??= new AESTransportEncryptor();
+				transport.Encryptor ??= new AESTransportEncryptor(transport.Incoming);
 
 				lock (syncLock) {
 					if (!transports.Contains(transport)) {
 						transports.Add(transport);
+						transport.Disconnected += OnTransportDisconnected;
 					}
 				}
 
@@ -101,19 +102,14 @@ namespace Meshwork.Backend.Core.Transport
 						transport.Encryptor.CompleteKeyExchange(remoteKeyx);
 					}
 
-					// Receive connection type (8 bytes)
-					var connTypeBuf = new byte[8];
-					if (transport.Receive(connTypeBuf, 0, 8) != 8) {
-						throw new Exception("Failed to read connection type.");
+					// Receive connection type (8B) + network ID (64B) inside an encrypted transport frame
+					var headerFrame = transport.ReceiveMessage();
+					if (headerFrame == null || headerFrame.Length != 72) {
+						throw new Exception($"Invalid encrypted transport prelude length ({headerFrame?.Length ?? 0} bytes).");
 					}
-					var connectionType = BinaryPrimitives.ReadUInt64LittleEndian(connTypeBuf);
 
-					// Receive network ID (64 bytes SHA-512)
-					var networkIdBuf = new byte[64];
-					if (transport.Receive(networkIdBuf, 0, 64) != 64) {
-						throw new Exception("Failed to read network ID.");
-					}
-					var networkId = Convert.ToHexString(networkIdBuf);
+					var connectionType = BinaryPrimitives.ReadUInt64LittleEndian(headerFrame.AsSpan(0, 8));
+					var networkId = Convert.ToHexString(headerFrame, 8, 64);
 
 					foreach (var network in core.Networks) {
 						if (string.Equals(network.NetworkID, networkId, StringComparison.OrdinalIgnoreCase)) {
@@ -151,22 +147,43 @@ namespace Meshwork.Backend.Core.Transport
 					transport.Connect(OnConnected);
 				}
 			} catch (Exception ex) {
+				CleanupTransportEntry(transport);
 				transport.Disconnect(ex);
 				RaiseTransportError(transport, ex);
 			}
 		}
 
-		public void Remove(ITransport transport)
+		private void OnTransportDisconnected(ITransport transport, Exception ex)
 		{
-			transport.Disconnect();
+			CleanupTransportEntry(transport);
+		}
 
+		private void CleanupTransportEntry(ITransport transport)
+		{
+			if (transport == null) {
+				return;
+			}
+
+			bool removed;
 			lock (syncLock) {
-				transports.Remove(transport);
+				transport.Disconnected -= OnTransportDisconnected;
+				removed = transports.Remove(transport);
 				connectCallbacks.Remove(transport);
 			}
 
-			TransportRemoved?.Invoke(transport);
-			LoggingService.LogInfo("Transport {0} removed", transport);
+			if (removed) {
+				TransportRemoved?.Invoke(transport);
+				LoggingService.LogInfo("Transport {0} removed", transport);
+			}
+		}
+
+		public void Remove(ITransport transport)
+		{
+			if (transport == null) {
+				return;
+			}
+			CleanupTransportEntry(transport);
+			transport.Disconnect();
 		}
 
 		private void OnConnected(ITransport transport)
@@ -187,12 +204,12 @@ namespace Meshwork.Backend.Core.Transport
 					transport.Encryptor.CompleteKeyExchange(remoteKeyx);
 				}
 
-				var connectionType = new byte[8];
-				BinaryPrimitives.WriteUInt64LittleEndian(connectionType, transport.ConnectionType);
-				transport.Send(connectionType, 0, connectionType.Length);
-
+				// Send connection type (8B) + network ID (64B) inside an encrypted transport frame
+				var prelude = new byte[72];
+				BinaryPrimitives.WriteUInt64LittleEndian(prelude.AsSpan(0, 8), transport.ConnectionType);
 				var networkId = Common.Utils.SHA512(transport.Network.NetworkName);
-				transport.Send(networkId, 0, networkId.Length);
+				Buffer.BlockCopy(networkId, 0, prelude, 8, 64);
+				transport.SendMessage(prelude);
 
 				TransportCallback callback = null;
 				lock (syncLock) {
@@ -202,6 +219,7 @@ namespace Meshwork.Backend.Core.Transport
 				}
 				callback?.Invoke(transport);
 			} catch (Exception ex) {
+				CleanupTransportEntry(transport);
 				transport.Disconnect(ex);
 				RaiseTransportError(transport, ex);
 			}

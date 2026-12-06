@@ -105,7 +105,7 @@ namespace Meshwork.Library.Hyena.Data.Sqlite
                 return Enum.ToObject (type, value);
             }
             if (type == typeof (bool)) {
-                return ((long)value == 1);
+                return Convert.ToInt64 (value) == 1;
             }
             return Convert.ChangeType (value, type);
         }

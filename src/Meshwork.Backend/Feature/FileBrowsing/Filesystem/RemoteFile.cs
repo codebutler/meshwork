@@ -31,7 +31,13 @@ namespace Meshwork.Backend.Feature.FileBrowsing.Filesystem
 		internal RemoteFile (RemoteDirectory parent, SharedFileListing listing)
 		{
 			m_Parent = parent;
-			
+			if (string.IsNullOrWhiteSpace(listing.Name) ||
+			    listing.Name.Contains('/') ||
+			    listing.Name.Contains('\\') ||
+			    listing.Name == "." ||
+			    listing.Name == "..") {
+				throw new System.UnauthorizedAccessException($"Invalid remote file name: '{listing.Name}'.");
+			}
 			m_Name = listing.Name;
 			UpdateFromInfo(listing);
 		}

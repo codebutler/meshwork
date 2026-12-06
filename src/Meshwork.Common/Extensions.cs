@@ -13,18 +13,26 @@ namespace Meshwork.Common
 
 		public static T[] Slice<T> (this T[] source, int start, int count)
 		{
+			if (source == null)
+				throw new ArgumentNullException(nameof(source));
+
 			if (start < 0)
-				start = source.Length + start;
-			
-			if (count > source.Length + start)
-				count = source.Length - start;
-			
+				start = Math.Max(0, source.Length + start);
+
+			if (start >= source.Length)
+				return Array.Empty<T>();
+
 			if (count < 0)
 				count = source.Length - Math.Abs(count) - start + 1;
-			
+
+			if (count > source.Length - start)
+				count = source.Length - start;
+
+			if (count <= 0)
+				return Array.Empty<T>();
+
 			var result = new T[count];
-			for (var x = 0; x < count; x++)
-				result[x] = source[start + x];
+			Array.Copy(source, start, result, 0, count);
 			return result;
 		}
 

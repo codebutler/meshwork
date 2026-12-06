@@ -1,14 +1,20 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Net.WebSockets;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Meshwork.Backend.Core.Collections;
 using Meshwork.Common.Serialization;
+using Org.BouncyCastle.Asn1.X9;
+using Org.BouncyCastle.Math;
+using Org.BouncyCastle.Math.EC;
 
 namespace Meshwork.Backend.Core.Transport.WebRtc
 {
@@ -24,6 +30,7 @@ namespace Meshwork.Backend.Core.Transport.WebRtc
 
     public sealed class SignalingEnvelope
     {
+        public string MessageId { get; set; }
         public string Kind { get; set; } // "announce", "offer", "answer", "ice"
         public string SenderNodeId { get; set; }
         public string TargetNodeId { get; set; }
@@ -37,7 +44,18 @@ namespace Meshwork.Backend.Core.Transport.WebRtc
 
         public byte[] GetCanonicalSignBytes()
         {
-            var canonical = $"{Kind}|{SenderNodeId}|{TargetNodeId}|{NetworkId}|{Sdp}|{Candidate}|{SdpMid}|{SdpMLineIndex}|{TimestampMs}";
+            var canonical = Json.Serialize(new object[] {
+                MessageId ?? string.Empty,
+                Kind ?? string.Empty,
+                SenderNodeId ?? string.Empty,
+                TargetNodeId ?? string.Empty,
+                NetworkId ?? string.Empty,
+                Sdp ?? string.Empty,
+                Candidate ?? string.Empty,
+                SdpMid ?? string.Empty,
+                SdpMLineIndex?.ToString() ?? string.Empty,
+                TimestampMs
+            });
             return Encoding.UTF8.GetBytes(canonical);
         }
     }
@@ -63,8 +81,10 @@ namespace Meshwork.Backend.Core.Transport.WebRtc
 
         public Task ConnectAsync(CancellationToken ct = default)
         {
-            IsConnected = true;
-            hub.MessageBroadcast += OnHubBroadcast;
+            if (!IsConnected) {
+                IsConnected = true;
+                hub.MessageBroadcast += OnHubBroadcast;
+            }
             return Task.CompletedTask;
         }
 
@@ -114,14 +134,185 @@ namespace Meshwork.Backend.Core.Transport.WebRtc
     }
 
     /// <summary>
+    /// Minimal BIP-340 Schnorr (secp256k1) implementation for Nostr NIP-01 event signing and verification.
+    /// </summary>
+    public static class Bip340Schnorr
+    {
+        private static readonly X9ECParameters Secp256k1 = ECNamedCurveTable.GetByName("secp256k1");
+        private static readonly Org.BouncyCastle.Math.EC.ECCurve Curve = Secp256k1.Curve;
+        private static readonly Org.BouncyCastle.Math.EC.ECPoint G = Secp256k1.G;
+        private static readonly BigInteger N = Secp256k1.N;
+        private static readonly BigInteger P = Curve.Field.Characteristic;
+        private static readonly BigInteger PPlus1Div4 = P.Add(BigInteger.One).ShiftRight(2);
+
+        public static byte[] GeneratePrivateKey()
+        {
+            while (true) {
+                var bytes = RandomNumberGenerator.GetBytes(32);
+                var d = new BigInteger(1, bytes);
+                if (d.SignValue > 0 && d.CompareTo(N) < 0) {
+                    return bytes;
+                }
+            }
+        }
+
+        public static byte[] GetPublicKeyXOnly(byte[] privateKey32)
+        {
+            var d = new BigInteger(1, privateKey32);
+            if (d.SignValue <= 0 || d.CompareTo(N) >= 0) {
+                throw new ArgumentException("Invalid secp256k1 private key.", nameof(privateKey32));
+            }
+            var pt = G.Multiply(d).Normalize();
+            return ToBytes32(pt.AffineXCoord.ToBigInteger());
+        }
+
+        public static byte[] Sign(byte[] privateKey32, byte[] msg32, byte[] auxRand32 = null)
+        {
+            if (privateKey32 == null || privateKey32.Length != 32) {
+                throw new ArgumentException("Private key must be 32 bytes.", nameof(privateKey32));
+            }
+            if (msg32 == null || msg32.Length != 32) {
+                throw new ArgumentException("Message hash must be 32 bytes.", nameof(msg32));
+            }
+
+            var d0 = new BigInteger(1, privateKey32);
+            if (d0.SignValue <= 0 || d0.CompareTo(N) >= 0) {
+                throw new ArgumentException("Private key out of range.", nameof(privateKey32));
+            }
+
+            var pPoint = G.Multiply(d0).Normalize();
+            var d = HasEvenY(pPoint) ? d0 : N.Subtract(d0);
+            var px = ToBytes32(pPoint.AffineXCoord.ToBigInteger());
+
+            auxRand32 ??= RandomNumberGenerator.GetBytes(32);
+            var auxHash = TaggedHash("BIP0340/aux", auxRand32);
+            var dBytes = ToBytes32(d);
+            var t = new byte[32];
+            for (int i = 0; i < 32; i++) {
+                t[i] = (byte)(dBytes[i] ^ auxHash[i]);
+            }
+
+            var rand = TaggedHash("BIP0340/nonce", t, px, msg32);
+            var k0 = new BigInteger(1, rand).Mod(N);
+            if (k0.SignValue == 0) {
+                throw new CryptographicException("BIP-340 nonce k0 was zero.");
+            }
+
+            var rPoint = G.Multiply(k0).Normalize();
+            var k = HasEvenY(rPoint) ? k0 : N.Subtract(k0);
+            var rx = ToBytes32(rPoint.AffineXCoord.ToBigInteger());
+
+            var eHash = TaggedHash("BIP0340/challenge", rx, px, msg32);
+            var e = new BigInteger(1, eHash).Mod(N);
+            var s = k.Add(e.Multiply(d)).Mod(N);
+
+            var sig = new byte[64];
+            Buffer.BlockCopy(rx, 0, sig, 0, 32);
+            Buffer.BlockCopy(ToBytes32(s), 0, sig, 32, 32);
+            return sig;
+        }
+
+        public static bool Verify(byte[] pubKeyXOnly32, byte[] msg32, byte[] sig64)
+        {
+            if (pubKeyXOnly32 == null || pubKeyXOnly32.Length != 32 ||
+                msg32 == null || msg32.Length != 32 ||
+                sig64 == null || sig64.Length != 64) {
+                return false;
+            }
+
+            var pPoint = LiftX(pubKeyXOnly32);
+            if (pPoint == null) {
+                return false;
+            }
+
+            var rxBytes = sig64.AsSpan(0, 32).ToArray();
+            var r = new BigInteger(1, rxBytes);
+            var s = new BigInteger(1, sig64.AsSpan(32, 32).ToArray());
+            if (r.CompareTo(P) >= 0 || s.CompareTo(N) >= 0) {
+                return false;
+            }
+
+            var eHash = TaggedHash("BIP0340/challenge", rxBytes, pubKeyXOnly32, msg32);
+            var e = new BigInteger(1, eHash).Mod(N);
+
+            // R = s*G - e*P
+            var negE = N.Subtract(e).Mod(N);
+            var rPoint = G.Multiply(s).Add(pPoint.Multiply(negE)).Normalize();
+            if (rPoint.IsInfinity || !HasEvenY(rPoint)) {
+                return false;
+            }
+
+            return rPoint.AffineXCoord.ToBigInteger().Equals(r);
+        }
+
+        private static Org.BouncyCastle.Math.EC.ECPoint LiftX(byte[] xBytes32)
+        {
+            var x = new BigInteger(1, xBytes32);
+            if (x.CompareTo(P) >= 0) {
+                return null;
+            }
+
+            // y^2 = x^3 + 7 mod p
+            var c = x.ModPow(BigInteger.Three, P).Add(BigInteger.ValueOf(7)).Mod(P);
+            var y = c.ModPow(PPlus1Div4, P);
+            if (!y.ModPow(BigInteger.Two, P).Equals(c)) {
+                return null;
+            }
+            if (y.TestBit(0)) {
+                y = P.Subtract(y);
+            }
+            return Curve.CreatePoint(x, y);
+        }
+
+        private static bool HasEvenY(Org.BouncyCastle.Math.EC.ECPoint normalized) =>
+            !normalized.AffineYCoord.ToBigInteger().TestBit(0);
+
+        private static byte[] TaggedHash(string tag, params byte[][] parts)
+        {
+            var tagHash = SHA256.HashData(Encoding.UTF8.GetBytes(tag));
+            using var ms = new MemoryStream();
+            ms.Write(tagHash, 0, tagHash.Length);
+            ms.Write(tagHash, 0, tagHash.Length);
+            foreach (var p in parts) {
+                ms.Write(p, 0, p.Length);
+            }
+            return SHA256.HashData(ms.ToArray());
+        }
+
+        private static byte[] ToBytes32(BigInteger value)
+        {
+            var raw = value.ToByteArrayUnsigned();
+            if (raw.Length == 32) {
+                return raw;
+            }
+            var padded = new byte[32];
+            if (raw.Length < 32) {
+                Buffer.BlockCopy(raw, 0, padded, 32 - raw.Length, raw.Length);
+            } else {
+                Buffer.BlockCopy(raw, raw.Length - 32, padded, 0, 32);
+            }
+            return padded;
+        }
+    }
+
+    /// <summary>
     /// Nostr NIP-01 WebSocket relay for Trystero-style serverless WebRTC signaling.
+    /// Uses compliant secp256k1 BIP-340 Schnorr signatures and relaxed JSON escaping.
     /// Relays only observe blind SHA-256 topic hashes and ChaCha20-Poly1305 encrypted blobs.
     /// </summary>
     public sealed class NostrSignalingRelay : ISignalingRelay
     {
         private const int EphemeralMeshworkKind = 29332;
+        private const int MaxWebSocketMessageBytes = 512 * 1024;
+        private static readonly JsonSerializerOptions Nip01JsonOptions = new JsonSerializerOptions {
+            Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+            WriteIndented = false
+        };
+
         private readonly Uri relayUri;
-        private readonly CryptoIdentity ephemeralRelayIdentity = CryptoIdentity.Generate();
+        private readonly byte[] ephemeralSecpPrivateKey = Bip340Schnorr.GeneratePrivateKey();
+        private readonly string ephemeralPubKeyHex;
+        private readonly SemaphoreSlim sendLock = new SemaphoreSlim(1, 1);
         private ClientWebSocket ws;
         private CancellationTokenSource cts;
         private Task receiveTask;
@@ -131,11 +322,51 @@ namespace Meshwork.Backend.Core.Transport.WebRtc
         public NostrSignalingRelay(string relayUrl)
         {
             relayUri = new Uri(relayUrl);
+            ephemeralPubKeyHex = Convert.ToHexString(Bip340Schnorr.GetPublicKeyXOnly(ephemeralSecpPrivateKey)).ToLowerInvariant();
             Name = $"Nostr ({relayUri.Host})";
         }
 
         public string Name { get; }
         public bool IsConnected => ws?.State == WebSocketState.Open;
+
+        public static (string PubKeyHex, string IdHex, string SigHex, string EventMessageJson) BuildSignedNip01Event(
+            string blindTopicHex,
+            string content,
+            byte[] secpPrivateKey32 = null,
+            long? createdAtUnix = null)
+        {
+            var privKey = secpPrivateKey32 ?? Bip340Schnorr.GeneratePrivateKey();
+            var pubKeyHex = Convert.ToHexString(Bip340Schnorr.GetPublicKeyXOnly(privKey)).ToLowerInvariant();
+            var createdAt = createdAtUnix ?? DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            var tags = new[] { new[] { "x", blindTopicHex } };
+
+            var canonicalEventArray = JsonSerializer.Serialize(new object[] {
+                0,
+                pubKeyHex,
+                createdAt,
+                EphemeralMeshworkKind,
+                tags,
+                content
+            }, Nip01JsonOptions);
+
+            var idBytes = SHA256.HashData(Encoding.UTF8.GetBytes(canonicalEventArray));
+            var idHex = Convert.ToHexString(idBytes).ToLowerInvariant();
+            var sigBytes = Bip340Schnorr.Sign(privKey, idBytes);
+            var sigHex = Convert.ToHexString(sigBytes).ToLowerInvariant();
+
+            var evt = new Dictionary<string, object> {
+                ["id"] = idHex,
+                ["pubkey"] = pubKeyHex,
+                ["created_at"] = createdAt,
+                ["kind"] = EphemeralMeshworkKind,
+                ["tags"] = tags,
+                ["content"] = content,
+                ["sig"] = sigHex
+            };
+
+            var msgJson = JsonSerializer.Serialize(new object[] { "EVENT", evt }, Nip01JsonOptions);
+            return (pubKeyHex, idHex, sigHex, msgJson);
+        }
 
         public async Task ConnectAsync(CancellationToken ct = default)
         {
@@ -153,15 +384,15 @@ namespace Meshwork.Backend.Core.Transport.WebRtc
             if (!IsConnected) {
                 return;
             }
-            var subId = blindTopicHex[..16];
-            var req = Json.Serialize(new object[] {
+            var subId = blindTopicHex[..Math.Min(16, blindTopicHex.Length)];
+            var req = JsonSerializer.Serialize(new object[] {
                 "REQ",
                 subId,
                 new Dictionary<string, object> {
                     ["kinds"] = new[] { EphemeralMeshworkKind },
                     ["#x"] = new[] { blindTopicHex }
                 }
-            });
+            }, Nip01JsonOptions);
             await SendTextAsync(req, ct).ConfigureAwait(false);
         }
 
@@ -171,57 +402,45 @@ namespace Meshwork.Backend.Core.Transport.WebRtc
                 return;
             }
 
-            var createdAt = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-            var pubkeyHex = ephemeralRelayIdentity.NodeId.ToLowerInvariant();
-            var tags = new[] { new[] { "x", blindTopicHex } };
-
-            var eventForId = Json.Serialize(new object[] {
-                0,
-                pubkeyHex,
-                createdAt,
-                EphemeralMeshworkKind,
-                tags,
-                encryptedPayloadBase64
-            });
-            var idHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(eventForId))).ToLowerInvariant();
-
-            var evt = new Dictionary<string, object> {
-                ["id"] = idHash,
-                ["pubkey"] = pubkeyHex,
-                ["created_at"] = createdAt,
-                ["kind"] = EphemeralMeshworkKind,
-                ["tags"] = tags,
-                ["content"] = encryptedPayloadBase64,
-                ["sig"] = Convert.ToHexString(ephemeralRelayIdentity.Sign(Encoding.UTF8.GetBytes(idHash))).ToLowerInvariant()
-            };
-
-            var msg = Json.Serialize(new object[] { "EVENT", evt });
+            var (_, _, _, msg) = BuildSignedNip01Event(blindTopicHex, encryptedPayloadBase64, ephemeralSecpPrivateKey);
             await SendTextAsync(msg, ct).ConfigureAwait(false);
         }
 
         private async Task SendTextAsync(string text, CancellationToken ct)
         {
             var bytes = Encoding.UTF8.GetBytes(text);
-            await ws.SendAsync(bytes, WebSocketMessageType.Text, true, ct).ConfigureAwait(false);
+            await sendLock.WaitAsync(ct).ConfigureAwait(false);
+            try {
+                if (ws?.State == WebSocketState.Open) {
+                    await ws.SendAsync(bytes, WebSocketMessageType.Text, true, ct).ConfigureAwait(false);
+                }
+            } finally {
+                sendLock.Release();
+            }
         }
 
         private async Task ReceiveLoopAsync(CancellationToken ct)
         {
             var buffer = new byte[64 * 1024];
-            var sb = new StringBuilder();
+            using var ms = new MemoryStream();
             try {
                 while (!ct.IsCancellationRequested && ws?.State == WebSocketState.Open) {
                     var result = await ws.ReceiveAsync(buffer, ct).ConfigureAwait(false);
                     if (result.MessageType == WebSocketMessageType.Close) {
                         break;
                     }
-                    sb.Append(Encoding.UTF8.GetString(buffer, 0, result.Count));
+                    if (ms.Length + result.Count > MaxWebSocketMessageBytes) {
+                        ms.SetLength(0);
+                        LoggingService.LogWarning("Nostr relay {0} frame exceeded max size {1}; closing.", Name, MaxWebSocketMessageBytes);
+                        break;
+                    }
+                    ms.Write(buffer, 0, result.Count);
                     if (!result.EndOfMessage) {
                         continue;
                     }
 
-                    var raw = sb.ToString();
-                    sb.Clear();
+                    var raw = Encoding.UTF8.GetString(ms.GetBuffer(), 0, (int)ms.Length);
+                    ms.SetLength(0);
 
                     try {
                         using var doc = JsonDocument.Parse(raw);
@@ -230,7 +449,10 @@ namespace Meshwork.Backend.Core.Transport.WebRtc
                             root.GetArrayLength() >= 3 &&
                             root[0].GetString() == "EVENT") {
                             var evt = root[2];
-                            var content = evt.GetProperty("content").GetString();
+                            if (!evt.TryGetProperty("content", out var contentEl)) {
+                                continue;
+                            }
+                            var content = contentEl.GetString();
                             string topic = null;
                             if (evt.TryGetProperty("tags", out var tagsEl)) {
                                 foreach (var tag in tagsEl.EnumerateArray()) {
@@ -258,16 +480,21 @@ namespace Meshwork.Backend.Core.Transport.WebRtc
             try { cts?.Cancel(); } catch { }
             try { ws?.Dispose(); } catch { }
             try { cts?.Dispose(); } catch { }
+            try { sendLock.Dispose(); } catch { }
         }
     }
 
     /// <summary>
     /// WebTorrent WebSocket tracker relay for Trystero-compatible swarm matchmaking.
+    /// Uses 20-byte binary/Latin-1 info_hash, serialized WebSocket writes, and offer/answer frame handling.
     /// </summary>
     public sealed class WebTorrentTrackerRelay : ISignalingRelay
     {
+        private const int MaxWebSocketMessageBytes = 512 * 1024;
         private readonly Uri trackerUri;
         private readonly string peerId = "-MW0300-" + Convert.ToHexString(RandomNumberGenerator.GetBytes(6));
+        private readonly SemaphoreSlim sendLock = new SemaphoreSlim(1, 1);
+        private readonly ConcurrentDictionary<string, string> latin1ToHexTopic = new ConcurrentDictionary<string, string>(StringComparer.Ordinal);
         private ClientWebSocket ws;
         private CancellationTokenSource cts;
         private Task receiveTask;
@@ -283,6 +510,13 @@ namespace Meshwork.Backend.Core.Transport.WebRtc
         public string Name { get; }
         public bool IsConnected => ws?.State == WebSocketState.Open;
 
+        public static string ToTrackerInfoHash20(string blindTopicHex)
+        {
+            var hex40 = blindTopicHex.Length >= 40 ? blindTopicHex[..40] : blindTopicHex.PadRight(40, '0');
+            var raw20 = Convert.FromHexString(hex40);
+            return Encoding.Latin1.GetString(raw20);
+        }
+
         public async Task ConnectAsync(CancellationToken ct = default)
         {
             ws?.Dispose();
@@ -296,6 +530,8 @@ namespace Meshwork.Backend.Core.Transport.WebRtc
 
         public Task SubscribeTopicAsync(string blindTopicHex, CancellationToken ct = default)
         {
+            var ih = ToTrackerInfoHash20(blindTopicHex);
+            latin1ToHexTopic[ih] = blindTopicHex;
             return PublishAsync(blindTopicHex, string.Empty, ct);
         }
 
@@ -305,7 +541,9 @@ namespace Meshwork.Backend.Core.Transport.WebRtc
                 return;
             }
 
-            var infoHash20 = blindTopicHex.Length >= 40 ? blindTopicHex[..40].ToLowerInvariant() : blindTopicHex;
+            var infoHash20 = ToTrackerInfoHash20(blindTopicHex);
+            latin1ToHexTopic[infoHash20] = blindTopicHex;
+
             var payload = new Dictionary<string, object> {
                 ["action"] = "announce",
                 ["info_hash"] = infoHash20,
@@ -315,7 +553,7 @@ namespace Meshwork.Backend.Core.Transport.WebRtc
             if (!string.IsNullOrEmpty(encryptedPayloadBase64)) {
                 payload["offers"] = new[] {
                     new Dictionary<string, object> {
-                        ["offer_id"] = Convert.ToHexString(RandomNumberGenerator.GetBytes(10)).ToLowerInvariant(),
+                        ["offer_id"] = Encoding.Latin1.GetString(RandomNumberGenerator.GetBytes(20)),
                         ["offer"] = new Dictionary<string, string> {
                             ["type"] = "offer",
                             ["sdp"] = encryptedPayloadBase64
@@ -325,38 +563,59 @@ namespace Meshwork.Backend.Core.Transport.WebRtc
             }
 
             var bytes = Encoding.UTF8.GetBytes(Json.Serialize(payload));
-            await ws.SendAsync(bytes, WebSocketMessageType.Text, true, ct).ConfigureAwait(false);
+            await sendLock.WaitAsync(ct).ConfigureAwait(false);
+            try {
+                if (ws?.State == WebSocketState.Open) {
+                    await ws.SendAsync(bytes, WebSocketMessageType.Text, true, ct).ConfigureAwait(false);
+                }
+            } finally {
+                sendLock.Release();
+            }
         }
 
         private async Task ReceiveLoopAsync(CancellationToken ct)
         {
             var buffer = new byte[64 * 1024];
-            var sb = new StringBuilder();
+            using var ms = new MemoryStream();
             try {
                 while (!ct.IsCancellationRequested && ws?.State == WebSocketState.Open) {
                     var result = await ws.ReceiveAsync(buffer, ct).ConfigureAwait(false);
                     if (result.MessageType == WebSocketMessageType.Close) {
                         break;
                     }
-                    sb.Append(Encoding.UTF8.GetString(buffer, 0, result.Count));
+                    if (ms.Length + result.Count > MaxWebSocketMessageBytes) {
+                        ms.SetLength(0);
+                        break;
+                    }
+                    ms.Write(buffer, 0, result.Count);
                     if (!result.EndOfMessage) {
                         continue;
                     }
 
-                    var raw = sb.ToString();
-                    sb.Clear();
+                    var raw = Encoding.UTF8.GetString(ms.GetBuffer(), 0, (int)ms.Length);
+                    ms.SetLength(0);
 
                     try {
                         using var doc = JsonDocument.Parse(raw);
                         var root = doc.RootElement;
-                        if (root.TryGetProperty("info_hash", out var ihEl) &&
-                            root.TryGetProperty("offer", out var offerEl) &&
-                            offerEl.TryGetProperty("sdp", out var sdpEl)) {
-                            var topicPrefix = ihEl.GetString();
-                            var payload = sdpEl.GetString();
-                            if (!string.IsNullOrEmpty(topicPrefix) && !string.IsNullOrEmpty(payload)) {
-                                MessageReceived?.Invoke(topicPrefix, payload);
-                            }
+                        if (!root.TryGetProperty("info_hash", out var ihEl)) {
+                            continue;
+                        }
+                        var rawIh = ihEl.GetString();
+                        if (string.IsNullOrEmpty(rawIh)) {
+                            continue;
+                        }
+                        var resolvedTopic = latin1ToHexTopic.TryGetValue(rawIh, out var fullHex) ? fullHex : rawIh;
+
+                        string payload = null;
+                        if (root.TryGetProperty("offer", out var offerEl) && offerEl.TryGetProperty("sdp", out var offerSdp)) {
+                            payload = offerSdp.GetString();
+                        } else if (root.TryGetProperty("answer", out var answerEl) && answerEl.TryGetProperty("sdp", out var answerSdp)) {
+                            payload = answerSdp.GetString();
+                        }
+
+                        if (!string.IsNullOrEmpty(payload)) {
+                            MessageReceived?.Invoke(resolvedTopic, payload);
                         }
                     } catch {
                         // Ignore malformed tracker frames
@@ -372,6 +631,7 @@ namespace Meshwork.Backend.Core.Transport.WebRtc
             try { cts?.Cancel(); } catch { }
             try { ws?.Dispose(); } catch { }
             try { cts?.Dispose(); } catch { }
+            try { sendLock.Dispose(); } catch { }
         }
     }
 
@@ -382,6 +642,7 @@ namespace Meshwork.Backend.Core.Transport.WebRtc
             "stun:stun.cloudflare.com:3478"
         };
 
+        private const long MaxEnvelopeSkewMs = 60_000;
         private static readonly byte[] RoomKeyHkdfInfo = Encoding.UTF8.GetBytes("meshwork-trystero-signal-v3");
 
         private readonly Core core;
@@ -390,6 +651,7 @@ namespace Meshwork.Backend.Core.Transport.WebRtc
         private readonly ConcurrentDictionary<string, IWebRtcPeerConnection> activeNegotiations = new ConcurrentDictionary<string, IWebRtcPeerConnection>();
         private readonly ConcurrentDictionary<string, WebRtcTransport> activeTransports = new ConcurrentDictionary<string, WebRtcTransport>();
         private readonly ConcurrentDictionary<string, List<SignalingEnvelope>> pendingIceCandidates = new ConcurrentDictionary<string, List<SignalingEnvelope>>();
+        private readonly MessageIdCollection seenEnvelopeIds = new MessageIdCollection();
         private readonly SemaphoreSlim signalLock = new SemaphoreSlim(1, 1);
         private readonly object relayLock = new object();
 
@@ -416,9 +678,28 @@ namespace Meshwork.Backend.Core.Transport.WebRtc
                 throw new ArgumentNullException(nameof(relay));
             }
             lock (relayLock) {
+                if (relays.Any(r => string.Equals(r.Name, relay.Name, StringComparison.OrdinalIgnoreCase))) {
+                    return;
+                }
                 relays.Add(relay);
             }
             relay.MessageReceived += OnRelayMessageReceived;
+        }
+
+        public bool RemoveRelay(ISignalingRelay relay)
+        {
+            if (relay == null) {
+                return false;
+            }
+            bool removed;
+            lock (relayLock) {
+                removed = relays.Remove(relay);
+            }
+            if (removed) {
+                relay.MessageReceived -= OnRelayMessageReceived;
+                try { relay.Dispose(); } catch { }
+            }
+            return removed;
         }
 
         public static string ComputeBlindTopic(string networkId)
@@ -444,6 +725,9 @@ namespace Meshwork.Backend.Core.Transport.WebRtc
                 throw new ArgumentNullException(nameof(envelope));
             }
 
+            if (string.IsNullOrEmpty(envelope.MessageId)) {
+                envelope.MessageId = Guid.NewGuid().ToString("N");
+            }
             envelope.SenderNodeId = core.MyNodeID;
             envelope.NetworkId = network.NetworkID;
             envelope.TimestampMs = Common.Utils.GetUnixTimestampMs();
@@ -478,7 +762,12 @@ namespace Meshwork.Backend.Core.Transport.WebRtc
 
             if (envelope == null ||
                 string.IsNullOrEmpty(envelope.SenderNodeId) ||
-                string.IsNullOrEmpty(envelope.SignatureBase64)) {
+                string.IsNullOrEmpty(envelope.SignatureBase64) ||
+                !string.Equals(envelope.NetworkId, network.NetworkID, StringComparison.OrdinalIgnoreCase)) {
+                throw new InvalidSignatureException();
+            }
+
+            if (Math.Abs(Common.Utils.GetUnixTimestampMs() - envelope.TimestampMs) > MaxEnvelopeSkewMs) {
                 throw new InvalidSignatureException();
             }
 
@@ -542,6 +831,17 @@ namespace Meshwork.Backend.Core.Transport.WebRtc
             }
         }
 
+        private void CleanupPeerSession(string key, IWebRtcPeerConnection peer, WebRtcTransport transport)
+        {
+            if (activeNegotiations.TryGetValue(key, out var curPeer) && ReferenceEquals(curPeer, peer)) {
+                activeNegotiations.TryRemove(key, out _);
+            }
+            if (activeTransports.TryGetValue(key, out var curTransport) && ReferenceEquals(curTransport, transport)) {
+                activeTransports.TryRemove(key, out _);
+            }
+            pendingIceCandidates.TryRemove(key, out _);
+        }
+
         private async Task InitiatePeerConnectionCoreAsync(Network network, string targetNodeId, CancellationToken ct = default)
         {
             if (core.WebRtcAdapter == null) {
@@ -564,16 +864,27 @@ namespace Meshwork.Backend.Core.Transport.WebRtc
             var transport = new WebRtcTransport(peer, incoming: false, ConnectionType.NodeConnection, targetNodeId);
             activeTransports[key] = transport;
 
-            var offerSdp = await peer.CreateOfferAsync(ct).ConfigureAwait(false);
-            await PublishEnvelopeAsync(network, new SignalingEnvelope {
-                Kind = "offer",
-                TargetNodeId = targetNodeId,
-                Sdp = offerSdp
-            }, ct).ConfigureAwait(false);
+            // Ensure reconnects are never wedged after disconnect or close
+            transport.Disconnected += (_, _) => CleanupPeerSession(key, peer, transport);
+            peer.ConnectionClosed += _ => CleanupPeerSession(key, peer, transport);
 
-            await localIce.FlushAndEnableImmediateAsync(ct).ConfigureAwait(false);
+            try {
+                var offerSdp = await peer.CreateOfferAsync(ct).ConfigureAwait(false);
+                await PublishEnvelopeAsync(network, new SignalingEnvelope {
+                    Kind = "offer",
+                    TargetNodeId = targetNodeId,
+                    Sdp = offerSdp
+                }, ct).ConfigureAwait(false);
 
-            network.ConnectTo(transport);
+                await localIce.FlushAndEnableImmediateAsync(ct).ConfigureAwait(false);
+
+                network.ConnectTo(transport);
+            } catch {
+                CleanupPeerSession(key, peer, transport);
+                try { transport.Disconnect(); } catch { }
+                try { peer.Dispose(); } catch { }
+                throw;
+            }
         }
 
         private PendingLocalIceBuffer AttachLocalIceBuffer(IWebRtcPeerConnection peer, Network network, string targetNodeId)
@@ -638,7 +949,13 @@ namespace Meshwork.Backend.Core.Transport.WebRtc
 
         private void OnRelayMessageReceived(string topic, string encryptedPayloadBase64)
         {
-            _ = Task.Run(() => HandleRelayMessageAsync(topic, encryptedPayloadBase64));
+            _ = Task.Run(async () => {
+                try {
+                    await HandleRelayMessageAsync(topic, encryptedPayloadBase64).ConfigureAwait(false);
+                } catch (Exception ex) {
+                    LoggingService.LogWarning("Unhandled signaling receive error: {0}", ex.Message);
+                }
+            });
         }
 
         private async Task HandleRelayMessageAsync(string topic, string encryptedPayloadBase64)
@@ -660,6 +977,16 @@ namespace Meshwork.Backend.Core.Transport.WebRtc
                 return;
             }
 
+            // Deduplicate across multiple relays and block envelope replays
+            var dedupeKey = !string.IsNullOrEmpty(env.MessageId)
+                ? env.MessageId
+                : $"{env.Kind}:{env.SenderNodeId}:{env.TimestampMs}:{env.SignatureBase64}";
+            seenEnvelopeIds.Purge();
+            if (seenEnvelopeIds.ContainsKey(dedupeKey)) {
+                return;
+            }
+            seenEnvelopeIds.Add(dedupeKey);
+
             if (string.Equals(env.SenderNodeId, core.MyNodeID, StringComparison.OrdinalIgnoreCase)) {
                 return;
             }
@@ -667,7 +994,7 @@ namespace Meshwork.Backend.Core.Transport.WebRtc
                 !string.Equals(env.TargetNodeId, core.MyNodeID, StringComparison.OrdinalIgnoreCase)) {
                 return;
             }
-            if (!network.TrustedNodes.ContainsKey(env.SenderNodeId)) {
+            if (!network.TryGetTrustedNode(env.SenderNodeId, out _)) {
                 return;
             }
             if (core.WebRtcAdapter == null) {
@@ -705,6 +1032,9 @@ namespace Meshwork.Backend.Core.Transport.WebRtc
                         };
                         activeTransports[key] = transport;
 
+                        transport.Disconnected += (_, _) => CleanupPeerSession(key, peer, transport);
+                        peer.ConnectionClosed += _ => CleanupPeerSession(key, peer, transport);
+
                         var added = 0;
                         peer.DataChannelOpened += () => {
                             if (Interlocked.Exchange(ref added, 1) == 0) {
@@ -712,23 +1042,30 @@ namespace Meshwork.Backend.Core.Transport.WebRtc
                             }
                         };
 
-                        var answerSdp = await peer.CreateAnswerAsync(env.Sdp).ConfigureAwait(false);
-                        await PublishEnvelopeAsync(network, new SignalingEnvelope {
-                            Kind = "answer",
-                            TargetNodeId = env.SenderNodeId,
-                            Sdp = answerSdp
-                        }).ConfigureAwait(false);
+                        try {
+                            var answerSdp = await peer.CreateAnswerAsync(env.Sdp).ConfigureAwait(false);
+                            await PublishEnvelopeAsync(network, new SignalingEnvelope {
+                                Kind = "answer",
+                                TargetNodeId = env.SenderNodeId,
+                                Sdp = answerSdp
+                            }).ConfigureAwait(false);
 
-                        await localIce.FlushAndEnableImmediateAsync().ConfigureAwait(false);
+                            await localIce.FlushAndEnableImmediateAsync(CancellationToken.None).ConfigureAwait(false);
 
-                        if (pendingIceCandidates.TryRemove(key, out var earlyRemoteIce)) {
-                            foreach (var ice in earlyRemoteIce) {
-                                await peer.AddIceCandidateAsync(ice.Candidate, ice.SdpMid, ice.SdpMLineIndex).ConfigureAwait(false);
+                            if (pendingIceCandidates.TryRemove(key, out var earlyRemoteIce)) {
+                                foreach (var ice in earlyRemoteIce) {
+                                    await peer.AddIceCandidateAsync(ice.Candidate, ice.SdpMid, ice.SdpMLineIndex).ConfigureAwait(false);
+                                }
                             }
-                        }
 
-                        if (peer.IsOpen && Interlocked.Exchange(ref added, 1) == 0) {
-                            _ = Task.Run(() => core.TransportManager.Add(transport));
+                            if (peer.IsOpen && Interlocked.Exchange(ref added, 1) == 0) {
+                                _ = Task.Run(() => core.TransportManager.Add(transport));
+                            }
+                        } catch {
+                            CleanupPeerSession(key, peer, transport);
+                            try { transport.Disconnect(); } catch { }
+                            try { peer.Dispose(); } catch { }
+                            throw;
                         }
                         break;
                     }

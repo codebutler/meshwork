@@ -17,20 +17,22 @@ namespace Meshwork.Backend.Core
 	public class ChatRoom
 	{
 	    private string password;
+	    private byte[] cachedMasterKey;
+	    private readonly object usersLock = new object();
 	    private readonly Dictionary<string, Node> users = new Dictionary<string, Node>();
 
 	    public ChatRoom (Network network, string id, string name)
 		{
 			Network = network;
-			Id = id;
-			Name = name;
+			Id = id ?? string.Empty;
+			Name = name ?? string.Empty;
 		}
 
 		internal ChatRoom (Network network, ChatRoomInfo info)
 		{
 			Network = network;
-			Id = info.Id;
-			Name = info.Name;
+			Id = info.Id ?? string.Empty;
+			Name = info.Name ?? string.Empty;
 		}
 
 	    [Obsolete]
@@ -42,17 +44,29 @@ namespace Meshwork.Backend.Core
 
 	    public string Name { get; }
 
-	    public IDictionary<string, Node> Users => new ReadOnlyDictionary<string, Node>(users);
+	    public IDictionary<string, Node> Users {
+			get {
+				lock (usersLock) {
+					return new ReadOnlyDictionary<string, Node>(new Dictionary<string, Node>(users));
+				}
+			}
+		}
 
 	    internal void AddUser (Node node)
 		{
-			users.Add(node.NodeID, node);
+			lock (usersLock) {
+				users[node.NodeID] = node;
+			}
 		}
 
 		internal void RemoveUser (Node node)
 		{
-			users.Remove(node.NodeID);
+			lock (usersLock) {
+				users.Remove(node.NodeID);
+			}
 		}
+
+		internal byte[] MasterKey => cachedMasterKey;
 
 		public string Password {
 			get {
@@ -60,24 +74,46 @@ namespace Meshwork.Backend.Core
 			}
 			internal set {
 				if (!string.IsNullOrEmpty(value)) {
-					if (!TestPassword(value))
+					var derived = Encryption.DeriveRoomMasterKey(Name, value);
+					if (!TestPasswordWithMasterKey(value, derived)) {
 						throw new ArgumentException("Invalid password");
+					}
 					password = value;
-				} else
+					cachedMasterKey = derived;
+				} else {
 					password = null;
+					cachedMasterKey = null;
+				}
 			}
 		}
 
-		public bool HasPassword => Id != Common.Utils.SHA512Str(Name);
+		public bool HasPassword => !string.Equals(Id, Common.Utils.SHA512Str(Name), StringComparison.OrdinalIgnoreCase);
 
-	    public bool InRoom => users.ContainsKey(Network.Core.MyNodeID);
+	    public bool InRoom {
+			get {
+				lock (usersLock) {
+					return users.ContainsKey(Network.Core.MyNodeID);
+				}
+			}
+		}
 
-	    public bool TestPassword (string password)
+	    public bool TestPassword (string candidatePassword)
 		{
 			if (!HasPassword)
 				return true;
+			if (string.IsNullOrEmpty(candidatePassword))
+				return false;
 
-			return (Id == Common.Utils.SHA512Str(Name + password));
+			var derived = Encryption.DeriveRoomMasterKey(Name, candidatePassword);
+			return TestPasswordWithMasterKey(candidatePassword, derived);
+		}
+
+		private bool TestPasswordWithMasterKey(string candidatePassword, byte[] derivedMasterKey)
+		{
+			if (!HasPassword) {
+				return true;
+			}
+			return string.Equals(Id, Encryption.ComputeProtectedRoomId(Name, derivedMasterKey), StringComparison.OrdinalIgnoreCase);
 		}
 	}
 }

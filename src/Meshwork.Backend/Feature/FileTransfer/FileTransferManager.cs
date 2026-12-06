@@ -43,15 +43,22 @@ namespace Meshwork.Backend.Feature.FileTransfer
 			}
 
 			if (!(file is LocalFile) && !string.IsNullOrWhiteSpace(network.Core.Settings.CompletedDownloadDir)) {
-				if (File.Exists(Path.Combine(network.Core.Settings.CompletedDownloadDir, file.Name))) {
+				var safeFileName = Path.GetFileName(file.Name);
+				if (string.IsNullOrWhiteSpace(safeFileName) || safeFileName == "." || safeFileName == "..") {
+					throw new ArgumentException("Invalid remote file name.");
+				}
+				if (File.Exists(Path.Combine(network.Core.Settings.CompletedDownloadDir, safeFileName))) {
 					throw new Exception("A file by that name already exists in your download directory.");
 				}
 			}
 
 			IFileTransfer transfer;
 			lock (syncLock) {
-				transfer = !string.IsNullOrEmpty(transferId) ? GetTransferById(transferId) : null;
-				transfer ??= GetTransfer(file);
+				if (!string.IsNullOrEmpty(transferId)) {
+					transfer = GetTransferById(transferId);
+				} else {
+					transfer = file is LocalFile ? null : GetTransfer(file);
+				}
 				if (transfer == null) {
 					transfer = provider.CreateFileTransfer(file);
 					if (!string.IsNullOrEmpty(transferId) && transfer is ChunkedFileTransfer chunked) {
@@ -74,7 +81,9 @@ namespace Meshwork.Backend.Feature.FileTransfer
 				if (!transfers.Contains(transfer)) {
 					throw new ArgumentException("Unknown transfer");
 				}
-				transfer.Cancel();
+				if (transfer.Status != FileTransferStatus.Completed && transfer.Status != FileTransferStatus.Canceled) {
+					transfer.Cancel();
+				}
 				transfers.Remove(transfer);
 			}
 			RaiseTransferRemoved(transfer);

@@ -69,8 +69,8 @@ public class CryptoAndKeyTests
     [Fact]
     public void TransportEncryptorDerivesSymmetricSessionAndUniquePerFrameNonces()
     {
-        var encA = new AESTransportEncryptor();
-        var encB = new AESTransportEncryptor();
+        var encA = new AESTransportEncryptor(isResponder: false);
+        var encB = new AESTransportEncryptor(isResponder: true);
 
         var pubA = encA.CreateKeyExchange();
         var pubB = encB.CreateKeyExchange();
@@ -78,13 +78,21 @@ public class CryptoAndKeyTests
         encA.CompleteKeyExchange(pubB);
         encB.CompleteKeyExchange(pubA);
 
+        Assert.Equal(encA.TranscriptHash, encB.TranscriptHash);
+
         var msg1 = Encoding.UTF8.GetBytes("Frame payload 1");
         var cipher1 = encA.Encrypt(msg1);
         var cipher2 = encA.Encrypt(msg1);
 
-        Assert.NotEqual(cipher1, cipher2); // Random 12-byte nonce per frame
+        Assert.NotEqual(cipher1, cipher2); // Unique counter nonce per frame
         Assert.Equal(msg1, encB.Decrypt(cipher1));
         Assert.Equal(msg1, encB.Decrypt(cipher2));
+
+        // Replay must be rejected
+        Assert.Throws<UnableToDecryptException>(() => encB.Decrypt(cipher1));
+
+        // Reflection back to sender must be rejected (directional keys)
+        Assert.Throws<UnableToDecryptException>(() => encA.Decrypt(cipher1));
 
         var reply = Encoding.UTF8.GetBytes("Reverse frame");
         var replyCipher = encB.Encrypt(reply);

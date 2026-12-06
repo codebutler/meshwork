@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Runtime.InteropServices;
 using Meshwork.Backend.Core;
 using Meshwork.Common.Serialization;
 
@@ -14,6 +15,9 @@ namespace Meshwork.Client.Console
 				var settingsText = File.ReadAllText (fileName);
 				var result = (Settings)Json.Deserialize(settingsText, typeof(Settings));
 				result.FileName = fileName;
+				if (string.IsNullOrWhiteSpace(result.DataPath)) {
+					result.DataPath = Path.GetDirectoryName(Path.GetFullPath(fileName)) ?? Environment.CurrentDirectory;
+				}
 				return result;
 			} else {
 				throw new Exception("Settings file not found: " + fileName);
@@ -58,7 +62,7 @@ namespace Meshwork.Client.Console
 
 		public override string OperatingSystem {
 			get {
-				return "Linux";
+				return RuntimeInformation.OSDescription;
 			}
 		}
 

@@ -61,15 +61,14 @@ namespace Meshwork.Backend.Feature.FileIndexing
 				var task = new ShareHasherTask(file, callback);
 				queue.Add(task);
 				queue.Sort(comparer);
-
-				QueueChanged?.Invoke(this, EventArgs.Empty);
 			}
+			QueueChanged?.Invoke(this, EventArgs.Empty);
 			mutex.Set();
 		}
 
 		public void HashFileNow(LocalFile file)
 		{
-			Hash(new ShareHasherTask(file, null));
+			Hash(new ShareHasherTask(file, null), CancellationToken.None);
 		}
 
 		internal void Start()
@@ -131,8 +130,8 @@ namespace Meshwork.Backend.Feature.FileIndexing
 
 						task = queue[0];
 						queue.RemoveAt(0);
-						QueueChanged?.Invoke(this, EventArgs.Empty);
 					}
+					QueueChanged?.Invoke(this, EventArgs.Empty);
 
 					lock (threads) {
 						if (threads.ContainsKey(Thread.CurrentThread)) {
@@ -141,7 +140,9 @@ namespace Meshwork.Backend.Feature.FileIndexing
 					}
 
 					try {
-						Hash(task);
+						Hash(task, ct);
+					} catch (OperationCanceledException) {
+						break;
 					} catch (Exception ex) {
 						LoggingService.LogError("Problem while hashing file.", ex);
 					}
@@ -169,9 +170,19 @@ namespace Meshwork.Backend.Feature.FileIndexing
 
 		public bool Going {
 			get {
+				bool hasQueued;
 				lock (queue) {
-					return queue.Count > 0 && threads.Count > 0;
+					hasQueued = queue.Count > 0;
 				}
+				bool hasWorkers;
+				int active = 0;
+				lock (threads) {
+					hasWorkers = threads.Count > 0;
+					foreach (var t in threads.Values) {
+						if (t != null) active++;
+					}
+				}
+				return hasWorkers && (hasQueued || active > 0);
 			}
 		}
 
@@ -202,18 +213,20 @@ namespace Meshwork.Backend.Feature.FileIndexing
 			}
 		}
 
-		private void Hash(ShareHasherTask task)
+		private void Hash(ShareHasherTask task, CancellationToken ct)
 		{
+			ct.ThrowIfCancellationRequested();
 			StartedHashingFile?.Invoke(task);
 
 			var pieceHashes = new List<string>();
 			using var fullSha256 = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
 			using var fullSha1 = IncrementalHash.CreateHash(HashAlgorithmName.SHA1);
 
-			using (var stream = new FileStream(task.File.LocalPath, FileMode.Open, FileAccess.Read, FileShare.Read)) {
+			using (var stream = new FileStream(task.File.LocalPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)) {
 				var buffer = new byte[DefaultPieceLength];
 				int read;
 				while ((read = ReadFullChunk(stream, buffer, DefaultPieceLength)) > 0) {
+					ct.ThrowIfCancellationRequested();
 					var slice = buffer.AsSpan(0, read);
 					fullSha256.AppendData(slice);
 					fullSha1.AppendData(slice);

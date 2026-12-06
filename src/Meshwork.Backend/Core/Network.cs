@@ -15,6 +15,7 @@ using System.Threading;
 using Meshwork.Backend.Core.Collections;
 using Meshwork.Backend.Core.Protocol;
 using Meshwork.Backend.Core.Transport;
+using Meshwork.Backend.Core.Transport.WebRtc;
 using Meshwork.Backend.Feature.FileBrowsing.Filesystem;
 using Meshwork.Backend.Feature.FileSearch;
 using Meshwork.Backend.Feature.FileTransfer;
@@ -43,6 +44,24 @@ namespace Meshwork.Backend.Core
 	public delegate void RemoteFileEventHandler (Network network, RemoteFile remoteFile);
 	//public delegate void FileOfferedEventHandler (Network network, FileOfferedEventArgs args);
 
+	/// <summary>
+	/// Represents a lowest-cost route computed by Dijkstra from <see cref="Network.LocalNode"/> to a target node.
+	/// </summary>
+	public sealed class RoutePath
+	{
+		public IReadOnlyList<string> NodeIds { get; }
+		public LocalNodeConnection FirstHop { get; }
+		public double TotalCost { get; }
+		public int HopCount => Math.Max(0, NodeIds.Count - 1);
+
+		public RoutePath(IReadOnlyList<string> nodeIds, LocalNodeConnection firstHop, double totalCost)
+		{
+			NodeIds = nodeIds ?? throw new ArgumentNullException(nameof(nodeIds));
+			FirstHop = firstHop;
+			TotalCost = totalCost;
+		}
+	}
+
 	public class Network
 	{
 		// Public variables
@@ -51,6 +70,13 @@ namespace Meshwork.Backend.Core
 		public int MaxSimltaniousUploads = 2;
 		public int MaxSimltaniousUploadsPerUser = 1;
 		public bool NoConnectionChecking = false;
+
+		// Routing cost constants for weighted Dijkstra
+		private const double DefaultDirectTcpCostMs = 10.0;
+		private const double DefaultDirectWebRtcCostMs = 35.0;
+		private const double WebRtcTransportPenaltyMs = 15.0;
+		private const double DefaultRemoteHopCostMs = 50.0;
+		private const double LeafTransitPenaltyMs = 1000.0;
 
 		// Private Variables
 	    readonly AutoconnectManager autoConnect;
@@ -69,6 +95,8 @@ namespace Meshwork.Backend.Core
 	    readonly Dictionary<string, ChatRoom>        chatRooms    = new Dictionary<string, ChatRoom>();
 	    readonly Dictionary<string, Memo>            memos        = new Dictionary<string, Memo>();
 	    readonly Dictionary<string, AckMethod>       ackMethods   = new Dictionary<string, AckMethod>();
+	    readonly object routingLock = new object();
+	    volatile Dictionary<string, RoutePath> cachedRoutes;
 
 		// Internal static variables
 		internal static List<MessageType> UnencryptedMessageTypes = new List<MessageType>();
@@ -261,6 +289,33 @@ namespace Meshwork.Backend.Core
 			}
 		}
 
+		public bool TryGetNode(string nodeId, out Node node)
+		{
+			if (string.IsNullOrEmpty(nodeId)) {
+				node = null;
+				return false;
+			}
+			lock (nodes) {
+				return nodes.TryGetValue(nodeId, out node);
+			}
+		}
+
+		public bool TryGetTrustedNode(string nodeId, out TrustedNodeInfo trustedNode)
+		{
+			if (string.IsNullOrEmpty(nodeId)) {
+				trustedNode = null;
+				return false;
+			}
+			lock (trustedNodes) {
+				return trustedNodes.TryGetValue(nodeId, out trustedNode);
+			}
+		}
+
+		public void InvalidateRoutingTable()
+		{
+			cachedRoutes = null;
+		}
+
 		public IDictionary<string, TrustedNodeInfo> TrustedNodes {
 			get {
 				lock (trustedNodes) {
@@ -314,8 +369,12 @@ namespace Meshwork.Backend.Core
 
 		internal void UpdateTrustedNodes(IDictionary<string, TrustedNodeInfo> newNodes)
 		{
+			List<string> existingKeys;
+			lock (trustedNodes) {
+				existingKeys = trustedNodes.Keys.ToList();
+			}
 			var toRemove = new List<string>();
-			foreach (var nodeId in trustedNodes.Keys) {
+			foreach (var nodeId in existingKeys) {
 				if (!newNodes.ContainsKey(nodeId)) {
 					toRemove.Add(nodeId);
 				}
@@ -325,7 +384,7 @@ namespace Meshwork.Backend.Core
 			}
 
 			foreach (var pair in newNodes) {
-				if (!trustedNodes.ContainsKey(pair.Key)) {
+				if (!TryGetTrustedNode(pair.Key, out _)) {
 					AddTrustedNode(pair.Value);
 				}
 			}
@@ -348,8 +407,10 @@ namespace Meshwork.Backend.Core
 		public long CountTotalSharedFiles()
 		{
 			long result = 0;
-			foreach (var node in nodes.Values) {
-				result += node.Files;
+			lock (nodes) {
+				foreach (var node in nodes.Values) {
+					result += node.Files;
+				}
 			}
 			return result;
 		}
@@ -357,16 +418,32 @@ namespace Meshwork.Backend.Core
 		public long CountTotalSharedBytes()
 		{
 			long result = 0;
-			foreach (var node in nodes.Values) {
-				result += node.Bytes;
+			lock (nodes) {
+				foreach (var node in nodes.Values) {
+					result += node.Bytes;
+				}
 			}
 			return result;
 		}
 		
 		internal void AddConnection (INodeConnection connection)
 		{
+			if (connection.NodeLocal == null) {
+				throw new Exception("Trying to add a connection with no NodeLocal object!!");
+			}
+			if (connection is RemoteNodeConnection && connection.NodeRemote == null) {
+				throw new Exception("Trying to add a connection with no NodeRemote object!!");
+			}
+			if (connection is RemoteNodeConnection && !TryGetNode(connection.NodeRemote.NodeID, out _)) {
+				throw new Exception("Trying to add a connection with a NodeRemote thats not in network collection!! ('" + connection.NodeRemote.NodeID + "')");
+			}
+			if (!TryGetNode(connection.NodeLocal.NodeID, out _)) {
+				throw new Exception("Trying to add a connection with a NodeLocal thats not in network collection!!");
+			}
+
 			lock (connections)
 				connections.Add(connection);
+			InvalidateRoutingTable();
 		
 			if (connection is LocalNodeConnection) {
 				var localConnection = (LocalNodeConnection)connection;
@@ -390,6 +467,7 @@ namespace Meshwork.Backend.Core
 		{
 			lock (connections)
 				connections.Remove(connection);
+			InvalidateRoutingTable();
 			
 			if (connection is RemoteNodeConnection) {
 				LoggingService.LogInfo("Removed connection between {0} and {1}.", connection.NodeLocal.NickName, connection.NodeRemote.NickName);			
@@ -402,11 +480,11 @@ namespace Meshwork.Backend.Core
 		{
 			lock (connections) {
 				foreach (var connection in connections) {
-					if (connection.NodeLocal != null & connection.NodeRemote != null)
+					if (connection.NodeLocal != null && connection.NodeRemote != null)
 					{
-					    if (connection.NodeLocal.NodeID == firstNodeID & connection.NodeRemote.NodeID == secondNodeID)
+					    if (connection.NodeLocal.NodeID == firstNodeID && connection.NodeRemote.NodeID == secondNodeID)
 							return connection;
-					    if (connection.NodeRemote.NodeID == firstNodeID & connection.NodeLocal.NodeID == secondNodeID)
+					    if (connection.NodeRemote.NodeID == firstNodeID && connection.NodeLocal.NodeID == secondNodeID)
 					        return connection;
 					}
 				}
@@ -416,26 +494,32 @@ namespace Meshwork.Backend.Core
 		
 		public INodeConnection[] Connections {
 			get {
-				return connections.ToArray();
+				lock (connections) {
+					return connections.ToArray();
+				}
 			}
 		}
 
 		public LocalNodeConnection[] LocalConnections {
 			get {
-				return connections
-					.FindAll(c => c is LocalNodeConnection)
-					.Cast<LocalNodeConnection>()
-					.ToArray();
+				lock (connections) {
+					return connections
+						.FindAll(c => c is LocalNodeConnection)
+						.Cast<LocalNodeConnection>()
+						.ToArray();
+				}
 			}
 		}
 		
 		public LocalNodeConnection[] ReadyLocalConnections { 
 			get {
-				return connections
-					.FindAll(c => c is LocalNodeConnection &&
-					         ((LocalNodeConnection)c).ConnectionState == ConnectionState.Ready)
-					.Cast<LocalNodeConnection>()
-					.ToArray();
+				lock (connections) {
+					return connections
+						.FindAll(c => c is LocalNodeConnection &&
+						         ((LocalNodeConnection)c).ConnectionState == ConnectionState.Ready)
+						.Cast<LocalNodeConnection>()
+						.ToArray();
+				}
 			}
 		}
 
@@ -487,7 +571,10 @@ namespace Meshwork.Backend.Core
 			if (room.InRoom) {
 				if (room.HasPassword) {
 					var saltBytes = Encoding.UTF8.GetBytes(room.Id);
-					SendBroadcast(MessageBuilder.CreateChatMessageMessage(room, Encryption.PasswordEncrypt(room.Password, messageText, saltBytes)), LocalNode);
+					var encrypted = room.MasterKey != null
+						? Encryption.EncryptWithMasterKey(room.MasterKey, messageText, saltBytes)
+						: Encryption.PasswordEncrypt(room.Password, messageText, saltBytes);
+					SendBroadcast(MessageBuilder.CreateChatMessageMessage(room, encrypted), LocalNode);
 				} else {
 					SendBroadcast(MessageBuilder.CreateChatMessageMessage(room, messageText), LocalNode);
 				}
@@ -498,7 +585,9 @@ namespace Meshwork.Backend.Core
 		
 		public void JoinOrCreateChat (string name, string password)	
 		{
-			var roomId = string.IsNullOrEmpty(password) ? Common.Utils.SHA512Str(name) : Common.Utils.SHA512Str(name + password);
+			var roomId = string.IsNullOrEmpty(password)
+				? Common.Utils.SHA512Str(name)
+				: Encryption.ComputeProtectedRoomId(name, Encryption.DeriveRoomMasterKey(name, password));
 			lock (chatRooms) {
 				ChatRoom room = null;
 				if (chatRooms.ContainsKey(roomId)) {
@@ -594,9 +683,11 @@ namespace Meshwork.Backend.Core
 		}
 		
 		// XXX : Move this
-		internal void SendAuthReply (INodeConnection connection, Node node)
+		internal void SendAuthReply (INodeConnection connection, Node node, byte[] echoedChallenge = null)
 		{
-			SendRoutedMessage(MessageBuilder.CreateAuthReplyMessage(connection, TrustedNodes[node.NodeID]));
+			if (TryGetTrustedNode(node.NodeID, out var trusted)) {
+				SendRoutedMessage(MessageBuilder.CreateAuthReplyMessage(connection, trusted, echoedChallenge));
+			}
 		}
 
 		public void SendMyKey (Node sendTo)
@@ -687,7 +778,14 @@ namespace Meshwork.Backend.Core
 					throw new Exception("No connection to " + targetNode);
 				}
 
-				// Direct local ready connection first
+				// Direct local ready connection or lowest-cost multi-hop route via cached weighted Dijkstra
+				var nextHop = FindNextHopConnection(message.To);
+				if (nextHop != null) {
+					nextHop.SendMessage(message);
+					return;
+				}
+
+				// Fallback direct ready check if topology table was racing a brand-new connection
 				foreach (var c in LocalConnections) {
 					if (c.ConnectionState == ConnectionState.Ready && c.NodeRemote != null && c.NodeRemote.NodeID == message.To) {
 						c.SendMessage(message);
@@ -695,33 +793,77 @@ namespace Meshwork.Backend.Core
 					}
 				}
 
-				// Shortest-path multi-hop route via BFS over known topology
-				var nextHop = FindNextHopConnection(message.To);
-				if (nextHop != null) {
-					nextHop.SendMessage(message);
+				// Only fall back to broadcast for key-exchange/bootstrap when topology hasn't converged yet
+				if (message.Type == MessageType.NewSessionKey || message.Type == MessageType.RequestKey || message.Type == MessageType.MyKey) {
+					routedMessages.Remove(message.MessageID);
+					SendBroadcast(message, null);
 					return;
 				}
 
-				// Fallback broadcast when topology has not converged yet
-				routedMessages.Remove(message.MessageID);
-				SendBroadcast(message, null);
+				LoggingService.LogDebug("Dropped unreachable unicast {0} to {1} (no path in routing table).", message.Type, message.To);
 			} else {
 				throw new Exception("Node " + message.To + " does not exist on the network!");
 			}
 		}
 
-		internal LocalNodeConnection FindNextHopConnection(string targetNodeId)
+		/// <summary>
+		/// Computes or returns the cached weighted shortest path (Dijkstra) from <see cref="LocalNode"/> to <paramref name="targetNodeId"/>.
+		/// Edge weights incorporate measured RTT, transport penalty (TCP vs WebRTC), and a MeshCore-style leaf transit penalty.
+		/// </summary>
+		public RoutePath GetBestPath(string targetNodeId)
 		{
-			if (string.IsNullOrEmpty(targetNodeId) || targetNodeId == LocalNode.NodeID) {
+			if (string.IsNullOrEmpty(targetNodeId) || string.Equals(targetNodeId, LocalNode.NodeID, StringComparison.OrdinalIgnoreCase)) {
 				return null;
 			}
 
+			var table = GetOrBuildRoutingTable();
+			return table.TryGetValue(targetNodeId.ToUpperInvariant(), out var path) ? path : null;
+		}
+
+		internal LocalNodeConnection FindNextHopConnection(string targetNodeId)
+		{
+			return GetBestPath(targetNodeId)?.FirstHop;
+		}
+
+		private Dictionary<string, RoutePath> GetOrBuildRoutingTable()
+		{
+			var existing = cachedRoutes;
+			if (existing != null) {
+				return existing;
+			}
+
+			lock (routingLock) {
+				if (cachedRoutes != null) {
+					return cachedRoutes;
+				}
+				var built = BuildRoutingTableDijkstra();
+				cachedRoutes = built;
+				return built;
+			}
+		}
+
+		private Dictionary<string, RoutePath> BuildRoutingTableDijkstra()
+		{
 			var snapshot = Connections;
-			var adjacency = new Dictionary<string, List<string>>();
-			var directHops = new Dictionary<string, LocalNodeConnection>();
+			var adjacency = new Dictionary<string, List<(string Neighbor, double Cost, LocalNodeConnection DirectConn)>>(StringComparer.OrdinalIgnoreCase);
+
+			void AddEdge(string from, string to, double cost, LocalNodeConnection directConn)
+			{
+				if (!adjacency.TryGetValue(from, out var list)) {
+					list = new List<(string, double, LocalNodeConnection)>();
+					adjacency[from] = list;
+				}
+				list.Add((to, Math.Max(0.1, cost), directConn));
+			}
 
 			foreach (var conn in snapshot) {
 				if (conn.NodeLocal == null || conn.NodeRemote == null) {
+					continue;
+				}
+
+				var a = conn.NodeLocal.NodeID.ToUpperInvariant();
+				var b = conn.NodeRemote.NodeID.ToUpperInvariant();
+				if (a == b) {
 					continue;
 				}
 
@@ -729,60 +871,77 @@ namespace Meshwork.Backend.Core
 					if (localConn.ConnectionState != ConnectionState.Ready) {
 						continue;
 					}
-					directHops[localConn.NodeRemote.NodeID] = localConn;
-				} else if (conn.ConnectionState != ConnectionState.Remote) {
+					var isWebRtc = localConn.Transport is WebRtcTransport;
+					var baseMs = localConn.Latency > 0
+						? localConn.Latency
+						: (isWebRtc ? DefaultDirectWebRtcCostMs : DefaultDirectTcpCostMs);
+					var cost = baseMs + (isWebRtc ? WebRtcTransportPenaltyMs : 0.0);
+					AddEdge(LocalNode.NodeID, b, cost, localConn);
+					AddEdge(b, LocalNode.NodeID, cost, null);
+				} else if (conn.ConnectionState == ConnectionState.Remote) {
+					AddEdge(a, b, DefaultRemoteHopCostMs, null);
+					AddEdge(b, a, DefaultRemoteHopCostMs, null);
+				}
+			}
+
+			var startId = LocalNode.NodeID.ToUpperInvariant();
+			var dist = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase) { [startId] = 0.0 };
+			var prev = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+			var firstHop = new Dictionary<string, LocalNodeConnection>(StringComparer.OrdinalIgnoreCase);
+			var pq = new PriorityQueue<string, double>();
+			pq.Enqueue(startId, 0.0);
+
+			while (pq.TryDequeue(out var u, out var d)) {
+				if (d > dist[u]) {
+					continue;
+				}
+				if (!adjacency.TryGetValue(u, out var edges)) {
 					continue;
 				}
 
-				var a = conn.NodeLocal.NodeID;
-				var b = conn.NodeRemote.NodeID;
-				if (!adjacency.TryGetValue(a, out var listA)) {
-					listA = new List<string>();
-					adjacency[a] = listA;
+				// MeshCore-inspired leaf penalty: avoid transiting through CanRelay == false nodes
+				// unless there is no alternative path.
+				double transitPenalty = 0.0;
+				if (!string.Equals(u, startId, StringComparison.OrdinalIgnoreCase) &&
+				    TryGetNode(u, out var uNode) && !uNode.CanRelay) {
+					transitPenalty = LeafTransitPenaltyMs;
 				}
-				listA.Add(b);
 
-				if (!adjacency.TryGetValue(b, out var listB)) {
-					listB = new List<string>();
-					adjacency[b] = listB;
-				}
-				listB.Add(a);
-			}
-
-			if (directHops.TryGetValue(targetNodeId, out var direct)) {
-				return direct;
-			}
-
-			var visited = new HashSet<string> { LocalNode.NodeID };
-			var firstHop = new Dictionary<string, LocalNodeConnection>();
-			var queue = new Queue<string>();
-
-			foreach (var kvp in directHops) {
-				visited.Add(kvp.Key);
-				firstHop[kvp.Key] = kvp.Value;
-				queue.Enqueue(kvp.Key);
-			}
-
-			while (queue.Count > 0) {
-				var current = queue.Dequeue();
-				if (current == targetNodeId) {
-					return firstHop[current];
-				}
-				if (!adjacency.TryGetValue(current, out var neighbors)) {
-					continue;
-				}
-				foreach (var neighbor in neighbors) {
-					if (visited.Add(neighbor)) {
-						firstHop[neighbor] = firstHop[current];
-						if (neighbor == targetNodeId) {
-							return firstHop[neighbor];
-						}
-						queue.Enqueue(neighbor);
+				foreach (var (v, edgeCost, directConn) in edges) {
+					var nextCost = d + edgeCost + transitPenalty;
+					if (!dist.TryGetValue(v, out var knownDist) || nextCost < knownDist) {
+						dist[v] = nextCost;
+						prev[v] = u;
+						firstHop[v] = string.Equals(u, startId, StringComparison.OrdinalIgnoreCase)
+							? directConn
+							: firstHop[u];
+						pq.Enqueue(v, nextCost);
 					}
 				}
 			}
 
-			return null;
+			var routes = new Dictionary<string, RoutePath>(StringComparer.OrdinalIgnoreCase);
+			foreach (var kvp in firstHop) {
+				var target = kvp.Key;
+				if (kvp.Value == null) {
+					continue;
+				}
+
+				var chain = new List<string>();
+				var cursor = target;
+				var guard = 0;
+				while (cursor != null && guard++ < 256) {
+					chain.Add(cursor);
+					if (string.Equals(cursor, startId, StringComparison.OrdinalIgnoreCase)) {
+						break;
+					}
+					prev.TryGetValue(cursor, out cursor);
+				}
+				chain.Reverse();
+				routes[target] = new RoutePath(chain, kvp.Value, dist[target]);
+			}
+
+			return routes;
 		}
 
 		public void SendBroadcast(Message message)
@@ -805,13 +964,8 @@ namespace Meshwork.Backend.Core
 					}
 				}
 				
-				if (count == 0) {
-					if (message.To != BroadcastNodeID) {
-						throw new Exception("ERROR: Message didn't end up going anywhere!" + 
-						                    " Type: " + message.Type +
-						                    " From: " + message.From +
-						                    " To: " + message.To);
-					}
+				if (count == 0 && message.To != BroadcastNodeID) {
+					LoggingService.LogDebug("Dropped unreachable broadcast/fallback message {0} to {1} (no other ready peers).", message.Type, message.To);
 				}
 			}
 		}
@@ -860,7 +1014,7 @@ namespace Meshwork.Backend.Core
 		public ICollection<Memo> Memos {
 			get {
 				lock (memos)
-					return memos.Values;
+					return memos.Values.ToArray();
 			}
 		}
 
@@ -901,23 +1055,40 @@ namespace Meshwork.Backend.Core
 		
 		internal void AddOrUpdateMemo (Memo memo)
 		{
+			if (memo == null || string.IsNullOrEmpty(memo.ID) || memo.Node == null) {
+				return;
+			}
+			Memo updated = null;
+			bool added = false;
 			lock (memos) {
-				if (memos.ContainsKey(memo.ID)) {
-					var existingMemo = memos[memo.ID];
-					//existingMemo.FileLinks = memo.FileLinks;
-					existingMemo.Subject = memo.Subject;
-					existingMemo.Text = memo.Text;
-					OnMemoUpdated(memo);					
+				if (memos.TryGetValue(memo.ID, out var existingMemo)) {
+					if (!string.Equals(existingMemo.Node?.NodeID, memo.Node.NodeID, StringComparison.OrdinalIgnoreCase)) {
+						LoggingService.LogWarning("Blocked memo overwrite attempt on memo {0} from mismatched author {1}.", memo.ID, memo.Node.NodeID);
+						return;
+					}
+					if (Core.IsLocalNode(existingMemo.Node)) {
+						return;
+					}
+					existingMemo.UpdateFromVerified(memo);
+					updated = existingMemo;
 				} else {
-					AddMemo(memo);
-				}	
+					memos.Add(memo.ID, memo);
+					added = true;
+				}
+			}
+
+			if (added) {
+				OnMemoAdded(memo);
+			} else if (updated != null) {
+				OnMemoUpdated(updated);
 			}
 		}
 
 		public ICollection<ChatRoom> ChatRooms {
 			get {
-				return chatRooms.Values;
-				//return new ReadOnlyDictionary<string, ChatRoom>(chatRooms);
+				lock (chatRooms) {
+					return chatRooms.Values.ToArray();
+				}
 			}
 		}
 
@@ -1128,20 +1299,14 @@ namespace Meshwork.Backend.Core
 			if (stateObject.KnownMemos != null) {
 				foreach (var memoInfo in stateObject.KnownMemos) {
 					var memo = new Memo(this, memoInfo);
+					if (memo.Node == null || Core.IsLocalNode(memo.Node)) {
+						continue;
+					}
 					if (!memo.Verify()) {
 						LoggingService.LogWarning("Ignored invalid memo signature during Hello sync.");
 						continue;
 					}
-					lock (memos) {
-						if (memos.ContainsKey(memoInfo.ID)) {
-							var existingMemo = memos[memoInfo.ID];
-							existingMemo.Subject = memoInfo.Subject;
-							existingMemo.Text = memoInfo.Text;
-							OnMemoUpdated(existingMemo);
-						} else {
-							AddMemo(memo);
-						}
-					}
+					AddOrUpdateMemo(memo);
 				}
 			}
 		}
@@ -1150,6 +1315,11 @@ namespace Meshwork.Backend.Core
 		{
 			if (m.To == LocalNode.NodeID) {
 				throw new InvalidOperationException();
+			}
+
+			if (LocalOnlyMessageTypes.IndexOf(m.Type) > -1) {
+				LoggingService.LogWarning("Refused to forward LocalOnly message {0} from {1}.", m.Type, m.From);
+				return;
 			}
 
 			if (m.To == BroadcastNodeID) {
@@ -1166,7 +1336,13 @@ namespace Meshwork.Backend.Core
 				return;
 			}
 
-			SendBroadcast(m, connection.NodeRemote);
+			// Only allow bootstrap key-exchange fallback before topology converges; drop unreachable unicasts cleanly
+			if (m.Type == MessageType.NewSessionKey || m.Type == MessageType.RequestKey || m.Type == MessageType.MyKey) {
+				SendBroadcast(m, connection.NodeRemote);
+				return;
+			}
+
+			LoggingService.LogDebug("Dropped unreachable forwarded unicast {0} to {1}.", m.Type, m.To);
 		}
 
 		// XXX: Refactor this entire method!
@@ -1185,6 +1361,9 @@ namespace Meshwork.Backend.Core
 					return;
 				}
 
+				processedMessages.Purge();
+				routedMessages.Purge();
+
 				if (processedMessages.ContainsKey(message.MessageID)) {
 					return;
 				}
@@ -1192,6 +1371,10 @@ namespace Meshwork.Backend.Core
 				processedMessages.Add(message.MessageID);
 
 				if (message.To == BroadcastNodeID || message.To != LocalNode.NodeID) {
+					if (LocalOnlyMessageTypes.IndexOf(message.Type) > -1) {
+						LoggingService.LogWarning("Dropped non-local LocalOnly message {0} from {1}.", message.Type, message.From);
+						return;
+					}
 					if (message.DecrementTtl()) {
 						ForwardMessage(message, connection);
 					} else {
@@ -1201,12 +1384,13 @@ namespace Meshwork.Backend.Core
 						return;
 				}
 
-				TrustedNodeInfo trustedNode = null;
-				lock (trustedNodes) {
-					trustedNodes.TryGetValue(message.From, out trustedNode);
-				}
+				TryGetTrustedNode(message.From, out var trustedNode);
 
 				var content = message.Content;
+				if (content == null && message.Type != MessageType.Test) {
+					LoggingService.LogWarning("Ignored message {0} with null payload from {1}.", message.Type, message.From);
+					return;
+				}
 
 				if (message.From == LocalNode.NodeID) {
 					if (message.To != BroadcastNodeID) {
@@ -1216,27 +1400,23 @@ namespace Meshwork.Backend.Core
 				}
 
 				Node messageFrom = null;
+				bool createdTrustedNode = false;
 				
-				lock (nodes) {
-					messageFrom = GetNode(message.From);
-
-					if (messageFrom == null) {
-						if (trustedNode != null) {
-							var node = new Node (this, message.From);
-							node.NickName = string.IsNullOrWhiteSpace(trustedNode.Identifier) ? message.From[..12] : trustedNode.Identifier;
-							node.Verified = true;
-							AddNode(node);
-							messageFrom = node;
-							
-							node.CreateNewSessionKey();
-
-						} else {
-							var node = new Node (this, message.From);
-							node.NickName = "[" + message.From[..12] + "]";
-							AddNode(node);
-							messageFrom = node;
-						}
+				if (!TryGetNode(message.From, out messageFrom)) {
+					var newNode = new Node(this, message.From);
+					if (trustedNode != null) {
+						newNode.NickName = string.IsNullOrWhiteSpace(trustedNode.Identifier) ? message.From[..12] : trustedNode.Identifier;
+						newNode.Verified = true;
+						createdTrustedNode = true;
+					} else {
+						newNode.NickName = "[" + message.From[..12] + "]";
 					}
+					AddNode(newNode);
+					messageFrom = GetNode(message.From) ?? newNode;
+				}
+
+				if (createdTrustedNode && !messageFrom.FinishedKeyExchange) {
+					messageFrom.CreateNewSessionKey();
 				}
 
 				if (trustedNode == null) {
@@ -1250,6 +1430,7 @@ namespace Meshwork.Backend.Core
 				if (LocalOnlyMessageTypes.IndexOf (message.Type) > -1) {
 					if (messageFrom != connection.NodeRemote) {
 						SendCriticalError (messageFrom, new MeshworkError ("That message type is only valid for local connections."));
+						return;
 					}
 				}
 
@@ -1400,32 +1581,31 @@ namespace Meshwork.Backend.Core
 			var usersToDelete = new List<Node>();
 			var chatRoomsToDelete = new List<ChatRoom>();
 
+			Node[] nodeSnapshot;
 			lock (nodes) {
-				foreach (var n in nodes.Values) {
-					if (CheckForRoute(LocalNode, n) == false & !(n == LocalNode)) {
-						lock (chatRooms) {
-							foreach (var r in chatRooms.Values) {
-								var usersInRoomToDelete = new List<Node>();
-								lock (r.Users) {
-									foreach (var n1 in r.Users.Values) {
-										if (n1 == n) {
-											usersInRoomToDelete.Add(n1);
-										}
-									}
-								}
+				nodeSnapshot = nodes.Values.ToArray();
+			}
 
-								foreach (var r2 in usersInRoomToDelete) {
-									r.RemoveUser(r2);
-									OnLeftChat (new ChatEventArgs (r2, r));
-								}
-
-								if (r.Users.Count == 0) {
-									chatRoomsToDelete.Add(r);
-								}
+			foreach (var n in nodeSnapshot) {
+				if (CheckForRoute(LocalNode, n) == false && !(n == LocalNode)) {
+					foreach (var r in ChatRooms) {
+						var usersInRoomToDelete = new List<Node>();
+						foreach (var n1 in r.Users.Values) {
+							if (n1 == n) {
+								usersInRoomToDelete.Add(n1);
 							}
 						}
-						usersToDelete.Add(n);
+
+						foreach (var r2 in usersInRoomToDelete) {
+							r.RemoveUser(r2);
+							OnLeftChat (new ChatEventArgs (r2, r));
+						}
+
+						if (r.Users.Count == 0) {
+							chatRoomsToDelete.Add(r);
+						}
 					}
+					usersToDelete.Add(n);
 				}
 			}
 
@@ -1461,16 +1641,19 @@ namespace Meshwork.Backend.Core
 
 		private void ProcessNewConnection(ConnectionInfo connection)
 		{
-			if (string.IsNullOrEmpty(connection.SourceNodeID) || string.IsNullOrEmpty(connection.DestNodeID)) {
+			if (!CryptoIdentity.IsValidNodeId(connection.SourceNodeID) || !CryptoIdentity.IsValidNodeId(connection.DestNodeID)) {
+				LoggingService.LogWarning("Ignored invalid ConnectionInfo with malformed NodeIDs.");
 				return;
 			}
-			if (connection.SourceNodeID == connection.DestNodeID ||
-			    connection.SourceNodeID == LocalNode.NodeID ||
-			    connection.DestNodeID == LocalNode.NodeID) {
-				if (connection.SourceNodeID == LocalNode.NodeID || connection.DestNodeID == LocalNode.NodeID) {
-					if (FindConnection(connection.SourceNodeID, connection.DestNodeID) == null) {
+
+			var srcId = connection.SourceNodeID.ToUpperInvariant();
+			var dstId = connection.DestNodeID.ToUpperInvariant();
+
+			if (srcId == dstId || srcId == LocalNode.NodeID || dstId == LocalNode.NodeID) {
+				if (srcId == LocalNode.NodeID || dstId == LocalNode.NodeID) {
+					if (FindConnection(srcId, dstId) == null) {
 						LoggingService.LogWarning("THAT CONNECTION DOESNT EXIST!!!" + connection.SourceNodeNickname + " <-> " + connection.DestNodeNickname);
-						SendBroadcast(MessageBuilder.CreateConnectionDownMessage(connection.SourceNodeID, connection.DestNodeID), LocalNode);
+						SendBroadcast(MessageBuilder.CreateConnectionDownMessage(srcId, dstId), LocalNode);
 					}
 				} else {
 					LoggingService.LogWarning("Someone told me about an invalid connection - both sides are the same?! " + connection.SourceNodeNickname + " <-> " + connection.DestNodeNickname);
@@ -1478,50 +1661,62 @@ namespace Meshwork.Backend.Core
 				return;
 			}
 
+			// Guard topology growth against flooding
+			if (Connections.Length >= 2048) {
+				return;
+			}
+
 			Node newTrustedSource = null;
 			Node newTrustedDest = null;
 
-			lock (nodes) {
-				if (FindConnection(connection.SourceNodeID, connection.DestNodeID) == null) {
-					var SourceNode = GetNode(connection.SourceNodeID);
-					var DestNode = GetNode(connection.DestNodeID);
+			if (FindConnection(srcId, dstId) == null) {
+				var sourceNode = GetNode(srcId);
+				var destNode = GetNode(dstId);
 
-					if (SourceNode == null) {
-						SourceNode = new Node(this, connection.SourceNodeID);
-						SourceNode.NickName = string.IsNullOrWhiteSpace(connection.SourceNodeNickname) ? connection.SourceNodeID[..12] : connection.SourceNodeNickname;
-						AddNode(SourceNode);
-						if (TrustedNodes.ContainsKey(SourceNode.NodeID)) {
-							newTrustedSource = SourceNode;
-						}
-					} else if (!string.IsNullOrWhiteSpace(connection.SourceNodeNickname)) {
-						SourceNode.NickName = connection.SourceNodeNickname;
+				if (sourceNode == null) {
+					sourceNode = new Node(this, srcId) {
+						NickName = string.IsNullOrWhiteSpace(connection.SourceNodeNickname) ? srcId[..12] : connection.SourceNodeNickname
+					};
+					if (TryGetTrustedNode(srcId, out _)) {
+						sourceNode.Verified = true;
+						newTrustedSource = sourceNode;
 					}
+					AddNode(sourceNode);
+					sourceNode = GetNode(srcId) ?? sourceNode;
+				} else if (!sourceNode.Verified && !string.IsNullOrWhiteSpace(connection.SourceNodeNickname)) {
+					sourceNode.NickName = connection.SourceNodeNickname;
+				}
 
-					if (DestNode == null) {
-						DestNode = new Node(this, connection.DestNodeID);
-						DestNode.NickName = string.IsNullOrWhiteSpace(connection.DestNodeNickname) ? connection.DestNodeID[..12] : connection.DestNodeNickname;
-						AddNode(DestNode);
-						if (TrustedNodes.ContainsKey(DestNode.NodeID)) {
-							newTrustedDest = DestNode;
-						}
-					} else if (!string.IsNullOrWhiteSpace(connection.DestNodeNickname)) {
-						DestNode.NickName = connection.DestNodeNickname;
+				if (destNode == null) {
+					destNode = new Node(this, dstId) {
+						NickName = string.IsNullOrWhiteSpace(connection.DestNodeNickname) ? dstId[..12] : connection.DestNodeNickname
+					};
+					if (TryGetTrustedNode(dstId, out _)) {
+						destNode.Verified = true;
+						newTrustedDest = destNode;
 					}
+					AddNode(destNode);
+					destNode = GetNode(dstId) ?? destNode;
+				} else if (!destNode.Verified && !string.IsNullOrWhiteSpace(connection.DestNodeNickname)) {
+					destNode.NickName = connection.DestNodeNickname;
+				}
 
-					var c = new RemoteNodeConnection(this);
-					c.NodeLocal = SourceNode;
-					c.NodeRemote = DestNode;
-					c.ConnectionState = ConnectionState.Remote;
+				if (FindConnection(srcId, dstId) == null) {
+					var c = new RemoteNodeConnection(this) {
+						NodeLocal = sourceNode,
+						NodeRemote = destNode,
+						ConnectionState = ConnectionState.Remote
+					};
 					AddConnection(c);
-				} else {
-					var SourceNode = GetNode(connection.SourceNodeID);
-					var DestNode = GetNode(connection.DestNodeID);
-					if (SourceNode != null && !string.IsNullOrWhiteSpace(connection.SourceNodeNickname)) {
-						SourceNode.NickName = connection.SourceNodeNickname;
-					}
-					if (DestNode != null && !string.IsNullOrWhiteSpace(connection.DestNodeNickname)) {
-						DestNode.NickName = connection.DestNodeNickname;
-					}
+				}
+			} else {
+				var sourceNode = GetNode(srcId);
+				var destNode = GetNode(dstId);
+				if (sourceNode != null && !sourceNode.Verified && !string.IsNullOrWhiteSpace(connection.SourceNodeNickname)) {
+					sourceNode.NickName = connection.SourceNodeNickname;
+				}
+				if (destNode != null && !destNode.Verified && !string.IsNullOrWhiteSpace(connection.DestNodeNickname)) {
+					destNode.NickName = connection.DestNodeNickname;
 				}
 			}
 
@@ -1700,9 +1895,45 @@ namespace Meshwork.Backend.Core
 			Core.ConnectTo(transport, callback);
 		}
 
+		internal void RegisterAckMethod(string messageId, AckMethod method)
+		{
+			lock (ackMethods) {
+				// Prune stale un-ACKed entries older than 5 minutes
+				if (ackMethods.Count > 64) {
+					var cutoff = DateTime.UtcNow.AddMinutes(-5);
+					var expired = ackMethods.Where(kv => kv.Value.CreatedAt < cutoff).Select(kv => kv.Key).ToList();
+					foreach (var key in expired) {
+						ackMethods.Remove(key);
+					}
+				}
+				ackMethods[messageId] = method;
+			}
+		}
+
+		internal bool TryConsumeAckMethod(string messageId, string fromNodeId, out AckMethod method)
+		{
+			lock (ackMethods) {
+				if (ackMethods.TryGetValue(messageId, out method)) {
+					if (!string.IsNullOrEmpty(method.ExpectedFromNodeId) &&
+					    !string.Equals(method.ExpectedFromNodeId, fromNodeId, StringComparison.OrdinalIgnoreCase)) {
+						LoggingService.LogWarning("Ignored Ack for {0} from unexpected sender {1} (expected {2}).",
+							messageId, fromNodeId, method.ExpectedFromNodeId);
+						method = null;
+						return false;
+					}
+					ackMethods.Remove(messageId);
+					return true;
+				}
+				method = null;
+				return false;
+			}
+		}
+
 		public IDictionary<string, AckMethod> AckMethods {
 			get {
-				return ackMethods;
+				lock (ackMethods) {
+					return new Dictionary<string, AckMethod>(ackMethods);
+				}
 			}
 		}
 	}

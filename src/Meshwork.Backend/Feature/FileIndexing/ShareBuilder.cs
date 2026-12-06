@@ -32,26 +32,35 @@ namespace Meshwork.Backend.Feature.FileIndexing
 		public event ShareBuilderFileEventHandler IndexingFile;
 		public event ErrorEventHandler ErrorIndexing;
 
+		private readonly object syncLock = new object();
+
 		internal ShareBuilder(Core.Core core)
 		{
 			this.core = core;
 		}
 
-		public bool Going => indexTask != null && !indexTask.IsCompleted;
-
-		internal void Start()
-		{
-			if (!Going) {
-				cts?.Dispose();
-				cts = new CancellationTokenSource();
-				var token = cts.Token;
-				indexTask = Task.Run(() => DoStart(token), token);
-			} else {
-				throw new InvalidOperationException("Already in progress.");
+		public bool Going {
+			get {
+				lock (syncLock) {
+					return indexTask != null && !indexTask.IsCompleted;
+				}
 			}
 		}
 
-		private void DoStart(CancellationToken ct)
+		internal void Start(bool force = false)
+		{
+			lock (syncLock) {
+				if (indexTask != null && !indexTask.IsCompleted) {
+					throw new InvalidOperationException("Already in progress.");
+				}
+				cts?.Dispose();
+				cts = new CancellationTokenSource();
+				var token = cts.Token;
+				indexTask = Task.Run(() => DoStart(token, force), token);
+			}
+		}
+
+		private void DoStart(CancellationToken ct, bool force)
 		{
 			LoggingService.LogInfo("Started re-index of shared files...");
 
@@ -71,7 +80,7 @@ namespace Meshwork.Backend.Feature.FileIndexing
 			}
 
 			var lastScanAgo = DateTime.Now - core.Settings.LastShareScan;
-			if (Math.Abs(lastScanAgo.TotalHours) >= 1) {
+			if (force || Math.Abs(lastScanAgo.TotalHours) >= 1) {
 				LoggingService.LogDebug("Starting directory scan. Last scan was {0} minutes ago.", Math.Abs(lastScanAgo.TotalMinutes));
 				foreach (var directoryName in core.Settings.SharedDirectories) {
 					if (ct.IsCancellationRequested) {
@@ -99,16 +108,23 @@ namespace Meshwork.Backend.Feature.FileIndexing
 
 		internal void Stop()
 		{
-			if (cts != null) {
-				cts.Cancel();
+			CancellationTokenSource toCancel;
+			Task toWait;
+			lock (syncLock) {
+				toCancel = cts;
+				toWait = indexTask;
+				cts = null;
+				indexTask = null;
+			}
+
+			if (toCancel != null) {
+				toCancel.Cancel();
 				try {
-					indexTask?.Wait(TimeSpan.FromSeconds(2));
+					toWait?.Wait(TimeSpan.FromSeconds(2));
 				} catch {
 					// Ignore cancellation wait errors
 				}
-				cts.Dispose();
-				cts = null;
-				indexTask = null;
+				toCancel.Dispose();
 
 				LoggingService.LogInfo("Aborted re-index of shared files...");
 				StoppedIndexing?.Invoke(this, EventArgs.Empty);
@@ -143,6 +159,10 @@ namespace Meshwork.Backend.Feature.FileIndexing
 
 							var file = (LocalFile)directory.GetFile(fileInfo.Name);
 							if (file == null) {
+								file = directory.CreateFile(fileInfo);
+							} else if (file.Size != fileInfo.Length) {
+								// File size changed on disk: recreate entry so it gets re-hashed cleanly
+								file.Delete();
 								file = directory.CreateFile(fileInfo);
 							}
 							if (string.IsNullOrEmpty(file.InfoHash)) {

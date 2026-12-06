@@ -42,13 +42,15 @@ namespace Meshwork.Backend.Core
 			network.ConnectingTo += connectingToHandler;
 			network.NewIncomingConnection += incomingConnectionHandler;
 
-			foreach (var info in network.TrustedNodes.Values) {
-				if (IsGoodNode(info)) {
-					nodeList.Add(info);
+			lock (nodeList) {
+				nodeList.Clear();
+				foreach (var info in network.TrustedNodes.Values) {
+					if (IsGoodNode(info)) {
+						nodeList.Add(info);
+					}
 				}
+				nodeList.Sort(new NodeSuccessComparer());
 			}
-
-			nodeList.Sort(new NodeSuccessComparer());
 
 			ConnectIfNeeded();
 		}
@@ -58,7 +60,13 @@ namespace Meshwork.Backend.Core
 			network.ConnectingTo -= connectingToHandler;
 			network.NewIncomingConnection -= incomingConnectionHandler;
 
-			// XXX: Remove handlers from all connections?
+			foreach (var conn in network.LocalConnections) {
+				conn.ConnectionReady -= connectionReadyHandler;
+				conn.ConnectionClosed -= connectionClosedHandler;
+			}
+			lock (nodeList) {
+				nodeList.Clear();
+			}
 		}
 
 		public int ConnectionCount {
@@ -94,8 +102,12 @@ namespace Meshwork.Backend.Core
 			connection.ConnectionClosed -= connectionClosedHandler;
 
 			if (connection.RemoteNodeInfo != null && IsGoodNode(connection.RemoteNodeInfo)) {
-				nodeList.Add(connection.RemoteNodeInfo);
-				nodeList.Sort(new NodeSuccessComparer());
+				lock (nodeList) {
+					if (!nodeList.Contains(connection.RemoteNodeInfo)) {
+						nodeList.Add(connection.RemoteNodeInfo);
+						nodeList.Sort(new NodeSuccessComparer());
+					}
+				}
 			}
 
 			ConnectIfNeeded();
@@ -106,9 +118,9 @@ namespace Meshwork.Backend.Core
 			var totalConnections = network.LocalConnections.Length;
 			if (totalConnections < connectionCount) {
 				for (var x = 0; x < (connectionCount - totalConnections); x ++) {
-					if (nodeList.Count != 0) {
-						var node = (TrustedNodeInfo) GetNode ();
-						try {	
+					var node = GetNode();
+					if (node != null) {
+						try {
 							var destination = node.GetFirstConnectableDestination(network.Core);
 							if (destination != null) {
 								var transport = destination.CreateTransport(ConnectionType.NodeConnection);
@@ -128,14 +140,16 @@ namespace Meshwork.Backend.Core
 			}
 		}
 	
-		private object GetNode ()
+		private TrustedNodeInfo GetNode ()
 		{
-			object result = null;
 			lock (nodeList) {
-				result = nodeList [0];
-				nodeList.RemoveAt (0);
+				if (nodeList.Count == 0) {
+					return null;
+				}
+				var result = nodeList[0];
+				nodeList.RemoveAt(0);
+				return result;
 			}
-			return result;
 		}
 
 		private bool IsGoodNode (TrustedNodeInfo node)

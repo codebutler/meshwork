@@ -70,9 +70,6 @@ namespace Meshwork.Backend.Core
 
 		internal void ProcessAuthMessage (LocalNodeConnection connection, Node messageFrom, AuthInfo c, bool isReply)
 		{
-			// Some checks:
-
-			// XXX: Isn't this checked elsewhere?
 			if (c.NetworkName != network.NetworkName) {
 				var error = new InvalidNetworkNameError(c.NetworkName, network.NetworkName);
 				network.SendCriticalError (messageFrom, error);
@@ -85,13 +82,38 @@ namespace Meshwork.Backend.Core
 				throw new VersionMismatchError().ToException();
 			}
 
+			// Verify Ed25519-signed Auth binds to the exact X25519 transport session transcript (blocks MITM)
+			var expectedTranscript = connection.TransportTranscriptHash;
+			if (expectedTranscript != null) {
+				if (c.TransportTranscriptHash == null ||
+				    !System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(expectedTranscript, c.TransportTranscriptHash)) {
+					var err = new MeshworkError("Transport transcript binding mismatch.");
+					network.SendCriticalError(messageFrom, err);
+					throw new InvalidSignatureException();
+				}
+			}
+
+			if (isReply) {
+				var expectedChallenge = connection.ExpectedAuthChallenge;
+				if (expectedChallenge != null &&
+				    (c.EchoedChallengeNonce == null ||
+				     !System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(expectedChallenge, c.EchoedChallengeNonce))) {
+					var err = new MeshworkError("Handshake challenge verification failed.");
+					network.SendCriticalError(messageFrom, err);
+					throw new InvalidSignatureException();
+				}
+			}
+
 			// Update node details:
-			var node = network.Nodes[messageFrom.NodeID];
-			node.NickName = c.NickName;
-			
+			if (network.TryGetNode(messageFrom.NodeID, out var node) && !string.IsNullOrWhiteSpace(c.NickName)) {
+				node.NickName = c.NickName;
+			}
+
+			connection.AuthVerified = true;
+
 			if (isReply == false) {
 				connection.ConnectionState = ConnectionState.Authenticating;
-				network.SendAuthReply (connection, messageFrom);
+				network.SendAuthReply (connection, messageFrom, c.ChallengeNonce);
 			} else {
 				connection.SendReady ();
 			}
@@ -105,9 +127,26 @@ namespace Meshwork.Backend.Core
 
 		internal void ProcessMyKeyMessage (Node node, KeyInfo key)
 		{
+			PublicKey parsed;
+			try {
+				parsed = new PublicKey(key.Info, key.Key);
+				if (!string.Equals(parsed.Fingerprint, node.NodeID, StringComparison.OrdinalIgnoreCase)) {
+					LoggingService.LogWarning("Ignored MyKey packet whose key fingerprint did not match sender {0}.", node.NodeID);
+					return;
+				}
+			} catch (Exception ex) {
+				LoggingService.LogWarning("Ignored malformed MyKey packet from {0}: {1}", node.NodeID, ex.Message);
+				return;
+			}
+
+			// Do not overwrite existing TrustedNodeInfo permission flags if already trusted
+			if (network.TryGetTrustedNode(node.NodeID, out _)) {
+				return;
+			}
+
 			var acceptKey = network.RaiseReceivedKey (node, key);
 			if (acceptKey) {
-			    network.AddTrustedNode(new TrustedNodeInfo(node.NickName, node.NodeID, key.Key));
+			    network.AddTrustedNode(new TrustedNodeInfo(node.NickName, node.NodeID, parsed.Fingerprint));
 				network.Core.Settings.SyncNetworkInfoAndSave(network.Core);
 			}
 		}
@@ -120,11 +159,17 @@ namespace Meshwork.Backend.Core
 
 		internal void ProcessNewSessionKeyMessage (Node messageFrom, byte[] key)
 		{
+			if (key == null || key.Length != CryptoIdentity.KeyExchangePublicKeySize) {
+				LoggingService.LogWarning("Ignored invalid NewSessionKey payload from {0}.", messageFrom);
+				return;
+			}
+
 			var keyHash = Common.Utils.SHA512Str(key);
 			
-			// This lets us create a brand new session key
-			// if someone wants that for whatever reason.
-			if (messageFrom.SessionKeyDataHash != string.Empty && keyHash != messageFrom.SessionKeyDataHash) {
+			// Only reset an already-completed session on explicit re-key; avoids ping-pong during simultaneous initial handshakes
+			if (messageFrom.FinishedKeyExchange &&
+			    messageFrom.SessionKeyDataHash != string.Empty &&
+			    keyHash != messageFrom.SessionKeyDataHash) {
 				LoggingService.LogInfo("MessageProcessor: Re-keying with: {0}.", messageFrom.ToString());
 				messageFrom.ClearSessionKey();
 			}
@@ -159,6 +204,11 @@ namespace Meshwork.Backend.Core
 			currentNode.NickName      = nodeInfo.NickName;
 			currentNode.RealName      = nodeInfo.RealName;
 			currentNode.AvatarSize    = nodeInfo.AvatarSize;
+			var newCanRelay = nodeInfo.CanRelay ?? true;
+			if (currentNode.CanRelay != newCanRelay) {
+				currentNode.CanRelay = newCanRelay;
+				network.InvalidateRoutingTable();
+			}
 
 			if (network.TrustedNodes.TryGetValue(currentNode.NodeID, out var tNode)) {
 				tNode.Update(nodeInfo);
@@ -305,36 +355,43 @@ namespace Meshwork.Backend.Core
 
 		internal void ProcessChatMessage (Node messageFrom, ChatMessage message)
 		{
-			var c = network.GetChatRoom(message.RoomId);
-			
-			if (messageFrom != null) {
-				
-				if (c == null) {
-					c = new ChatRoom (network, message.RoomId, message.RoomName);
-					network.AddChatRoom(c);
-					LoggingService.LogWarning("MessageProcessor: Assuming chat room {0} exists and that somebody will be joining it in a moment...", c.Name);
-				}
-			
-				if (!c.Users.ContainsKey(messageFrom.NodeID)) {
-					LoggingService.LogWarning("MessageProcessor: Assuming {0} is in {1}...", messageFrom.NickName, c.Name);
-					c.AddUser(messageFrom);
+			if (messageFrom == null || string.IsNullOrWhiteSpace(message.RoomId) ||
+			    string.IsNullOrWhiteSpace(message.RoomName) || !message.RoomName.StartsWith("#", StringComparison.Ordinal)) {
+				LoggingService.LogWarning("Ignored invalid chatroom message.");
+				return;
+			}
 
-					network.RaiseJoinedChat (messageFrom, c);
+			var c = network.GetChatRoom(message.RoomId);
+
+			if (c == null) {
+				if (network.ChatRooms.Count >= 256) {
+					LoggingService.LogWarning("Ignored chatroom auto-creation: max room limit reached.");
+					return;
 				}
-				if (c.InRoom) {
-					var messageText = message.Message;
-					if (c.HasPassword) {
-						try {
-							var saltBytes = Encoding.UTF8.GetBytes(c.Id);
-							messageText = Encryption.PasswordDecrypt(c.Password, messageText, saltBytes);
-						} catch (Exception) {
-							messageText = "<UNABLE TO DECRYPT MESSAGE>";
-						}
+				c = new ChatRoom (network, message.RoomId, message.RoomName);
+				network.AddChatRoom(c);
+				LoggingService.LogWarning("MessageProcessor: Assuming chat room {0} exists and that somebody will be joining it in a moment...", c.Name);
+			}
+
+			if (!c.Users.ContainsKey(messageFrom.NodeID)) {
+				LoggingService.LogWarning("MessageProcessor: Assuming {0} is in {1}...", messageFrom.NickName, c.Name);
+				c.AddUser(messageFrom);
+
+				network.RaiseJoinedChat (messageFrom, c);
+			}
+			if (c.InRoom) {
+				var messageText = message.Message;
+				if (c.HasPassword) {
+					try {
+						var saltBytes = Encoding.UTF8.GetBytes(c.Id);
+						messageText = c.MasterKey != null
+							? Encryption.DecryptWithMasterKey(c.MasterKey, messageText, saltBytes)
+							: Encryption.PasswordDecrypt(c.Password, messageText, saltBytes);
+					} catch (Exception) {
+						messageText = "<UNABLE TO DECRYPT MESSAGE>";
 					}
-					network.RaiseChatMessage (c, messageFrom, messageText);
 				}
-			} else {
-				throw new Exception("A chat message was Received from a non existing user! (NodeID: " + messageFrom + ")");
+				network.RaiseChatMessage (c, messageFrom, messageText);
 			}
 		}
 
@@ -367,13 +424,29 @@ namespace Meshwork.Backend.Core
 
 		internal void ProcessConnectionDownMessage (Node messageFrom, ConnectionInfo info)
 		{
+			if (messageFrom == null || string.IsNullOrEmpty(info.SourceNodeID) || string.IsNullOrEmpty(info.DestNodeID)) {
+				return;
+			}
+
+			// Only an endpoint of the link may report ConnectionDown for that link
+			if (!string.Equals(messageFrom.NodeID, info.SourceNodeID, StringComparison.OrdinalIgnoreCase) &&
+			    !string.Equals(messageFrom.NodeID, info.DestNodeID, StringComparison.OrdinalIgnoreCase)) {
+				LoggingService.LogWarning("Ignored spoofed ConnectionDown from {0} for {1} <-> {2}.",
+					messageFrom, info.SourceNodeID, info.DestNodeID);
+				return;
+			}
+
 			var c = network.FindConnection(info.SourceNodeID, info.DestNodeID);
+			if (c is LocalNodeConnection) {
+				LoggingService.LogWarning("Ignored remote ConnectionDown targeting active local connection to {0}.", c.NodeRemote);
+				return;
+			}
 			if (c != null) {
 				network.RemoveConnection(c);
+				network.Cleanup();
 			} else {
-				LoggingService.LogWarning("MessageProcessor: ConnectionDown received from {0} for a non-existant connection!", messageFrom);
+				LoggingService.LogDebug("MessageProcessor: ConnectionDown received from {0} for an already-removed connection.", messageFrom);
 			}
-			network.Cleanup();
 		}
 
 		internal void ProcessLeaveChatMessage (Node messageFrom, ChatAction action)
@@ -398,16 +471,25 @@ namespace Meshwork.Backend.Core
 	
 		internal void ProcessReadyMessage (LocalNodeConnection connection, Node messageFrom)
 		{
+			if (!connection.AuthVerified) {
+				var err = new MeshworkError("Received Ready before Auth handshake completed.");
+				network.SendCriticalError(messageFrom, err);
+				connection.Disconnect(err.ToException());
+				return;
+			}
+
 			if (connection.ConnectionState != ConnectionState.Ready) {
 				connection.NodeRemote.RemotelyUntrusted = false;
 				connection.ConnectionState = ConnectionState.Ready;
-				connection.RaiseConnectionReady();
 				connection.RemoteNodeInfo.LastConnected = DateTime.Now;
-			    network.Core.Settings.SyncNetworkInfoAndSave(network.Core);
+				network.Core.Settings.SyncNetworkInfoAndSave(network.Core);
 
+				// Send Ready back BEFORE RaiseConnectionReady() (which emits Ping) so Ready always arrives first on the wire
 				if (connection.ReadySent == false) {
 					connection.SendReady();
 				}
+
+				connection.RaiseConnectionReady();
 
 				if (messageFrom.FinishedKeyExchange == false &&
 				    messageFrom.SentKeyExchange == false) {
@@ -481,10 +563,15 @@ namespace Meshwork.Backend.Core
 
 		internal void ProcessAckMessage (Node messageFrom, string hash)
 		{
-			if (network.AckMethods.ContainsKey(hash)) {
-				var m = network.AckMethods[hash];
+			if (messageFrom == null || string.IsNullOrEmpty(hash)) {
+				return;
+			}
+			if (!network.TryGetTrustedNode(messageFrom.NodeID, out _)) {
+				LoggingService.LogWarning("Ignored Ack from untrusted node {0}.", messageFrom);
+				return;
+			}
+			if (network.TryConsumeAckMethod(hash, messageFrom.NodeID, out var m)) {
 				m.CallMethod(DateTime.Now);
-				network.AckMethods.Remove(hash);
 			}
 		}
 	}

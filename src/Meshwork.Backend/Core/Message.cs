@@ -25,9 +25,19 @@ namespace Meshwork.Backend.Core
 		public const int HeaderSize = 110;
 		public const int MaxPayloadSize = 4 * 1024 * 1024;
 		public const int MinPacketSize = HeaderSize + CryptoIdentity.SignatureSize; // 174 bytes
+		public const long MaxClockSkewSeconds = 600; // 10-minute replay freshness window
 
 		private const byte FlagEncrypted = 0x01;
 		private const byte FlagCompressed = 0x02;
+
+		private static byte[] BuildAad(byte[] packetHeader)
+		{
+			// Bind Magic, WireVersion [0..3) + Flags..E2ENonce [4..106) (everything except mutable TTL at index 3 and PayloadLength)
+			var aad = new byte[3 + 102];
+			Buffer.BlockCopy(packetHeader, 0, aad, 0, 3);
+			Buffer.BlockCopy(packetHeader, 4, aad, 3, 102);
+			return aad;
+		}
 
 		private readonly Network network;
 		private byte[] data;
@@ -101,6 +111,15 @@ namespace Meshwork.Backend.Core
 				throw new InvalidSignatureException();
 			}
 
+			// Enforce replay freshness window on signed Timestamp
+			if (timestamp > 0) {
+				var now = Common.Utils.GetUnixTimestamp();
+				var skew = now >= timestamp ? now - timestamp : timestamp - now;
+				if (skew > (ulong)MaxClockSkewSeconds) {
+					throw new FormatException($"Message timestamp outside freshness window (skew {skew}s > {MaxClockSkewSeconds}s).");
+				}
+			}
+
 			// Deserialize payload only if addressed to us or broadcast
 			if (to == network.Core.MyNodeID || to == Network.BroadcastNodeID) {
 				var payloadBytes = new byte[payloadLength];
@@ -115,10 +134,10 @@ namespace Meshwork.Backend.Core
 
 				if (isEncrypted) {
 					var peerNodeId = from != network.Core.MyNodeID ? from : to;
-					if (!network.Nodes.TryGetValue(peerNodeId, out var peerNode)) {
-						throw new Exception($"Node not found: {peerNodeId}");
+					if (!network.TryGetNode(peerNodeId, out var peerNode)) {
+						throw new UnableToDecryptException();
 					}
-					var aad = data.AsSpan(4, 102).ToArray();
+					var aad = BuildAad(data);
 					payloadBytes = peerNode.DecryptSessionData(payloadBytes, e2eNonce, aad);
 				}
 
@@ -235,10 +254,15 @@ namespace Meshwork.Backend.Core
 			}
 
 			var rawPayload = MeshworkSerializer.Serialize(content, serializedType, compress: false);
-			var useCompression = rawPayload.Length >= 64;
-			var payloadBytes = useCompression
-				? MeshworkSerializer.Serialize(content, serializedType, compress: true)
-				: rawPayload;
+			var useCompression = false;
+			var payloadBytes = rawPayload;
+			if (rawPayload.Length >= 64) {
+				var compressedPayload = MeshworkSerializer.Serialize(content, serializedType, compress: true);
+				if (compressedPayload.Length < rawPayload.Length) {
+					useCompression = true;
+					payloadBytes = compressedPayload;
+				}
+			}
 
 			var encrypt = TypeIsEncrypted(type);
 			byte packetFlags = 0;
@@ -246,9 +270,14 @@ namespace Meshwork.Backend.Core
 			if (useCompression) packetFlags |= FlagCompressed;
 			flags = packetFlags;
 
-			var e2eNonce = encrypt ? RandomNumberGenerator.GetBytes(CryptoIdentity.NonceSize) : new byte[CryptoIdentity.NonceSize];
+			Node targetNode = null;
+			if (encrypt && !network.TryGetNode(To, out targetNode)) {
+				throw new Exception($"Target node {To} not found for encrypted message {type}.");
+			}
 
-			// Write fixed header [0..106] first so [4..106] can serve as AEAD Associated Data
+			var e2eNonce = encrypt ? targetNode.NextE2ENonce() : new byte[CryptoIdentity.NonceSize];
+
+			// Write fixed header [0..106] first so header fields can serve as AEAD Associated Data
 			var headerPrefix = new byte[HeaderSize];
 			headerPrefix[0] = Magic0;
 			headerPrefix[1] = Magic1;
@@ -268,10 +297,7 @@ namespace Meshwork.Backend.Core
 			Buffer.BlockCopy(e2eNonce, 0, headerPrefix, 94, 12);
 
 			if (encrypt) {
-				if (!network.Nodes.TryGetValue(To, out var targetNode)) {
-					throw new Exception($"Target node {To} not found for encrypted message {type}.");
-				}
-				var aad = headerPrefix.AsSpan(4, 102).ToArray();
+				var aad = BuildAad(headerPrefix);
 				payloadBytes = targetNode.EncryptSessionData(payloadBytes, e2eNonce, aad);
 			}
 
@@ -335,6 +361,7 @@ namespace Meshwork.Backend.Core
 			{ MessageType.NewSessionKey, typeof(byte[]) },
 			{ MessageType.FileDetails, typeof(SharedFileListing) },
 			{ MessageType.TransportConnect, typeof(string) },
+			{ MessageType.TransportData, typeof(TransportDataInfo) },
 			{ MessageType.RequestAvatar, typeof(string) },
 			{ MessageType.Avatar, typeof(byte[]) },
 			{ MessageType.Test, typeof(string) },
@@ -385,6 +412,7 @@ namespace Meshwork.Backend.Core
 		NewSessionKey = 0x1B,
 		FileDetails = 0x1C,
 		TransportConnect = 0x1D,
+		TransportData = 0x1E,
 		RequestAvatar = 0x21,
 		Avatar = 0x22,
 		Test = 0x23,

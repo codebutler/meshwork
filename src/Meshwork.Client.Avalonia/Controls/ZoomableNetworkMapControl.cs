@@ -12,6 +12,7 @@ using Avalonia.Platform;
 using Avalonia.Threading;
 using Meshwork.Backend.Core;
 using Meshwork.Backend.Core.Transport.WebRtc;
+using Meshwork.Client.Avalonia.Services;
 
 namespace Meshwork.Client.Avalonia.Controls;
 
@@ -42,7 +43,8 @@ public class ZoomableNetworkMapControl : Control
 
     private static readonly IBrush PodFillBrush = new SolidColorBrush(Color.FromArgb(0x88, 0x00, 0x00, 0x00));
     private static readonly IBrush PodHeaderBrush = new SolidColorBrush(Color.FromArgb(0x44, 0x00, 0x00, 0x00));
-    private static readonly IPen PodSelectedPen = new Pen(new SolidColorBrush(Color.FromArgb(0xCC, 0xFF, 0xB2, 0x00)), 2.5);
+    private static readonly IPen PodSelectedPen = new Pen(new SolidColorBrush(Color.FromArgb(0xEE, 0xFF, 0xB2, 0x00)), 2.5);
+    private static readonly IPen PodTransitPen = new Pen(new SolidColorBrush(Color.FromArgb(0xCC, 0xFF, 0xD2, 0x4C)), 2.0);
     private static readonly IPen PodDefaultPen = new Pen(new SolidColorBrush(Color.FromArgb(0x55, 0xFF, 0xFF, 0xFF)), 1.0);
 
     private static readonly IBrush AvatarFallbackBg = new SolidColorBrush(Color.FromRgb(0xE8, 0xE8, 0xE8));
@@ -55,6 +57,19 @@ public class ZoomableNetworkMapControl : Control
         new SolidColorBrush(Color.FromArgb(0x88, 0xCC, 0xFF, 0xCC)),
         2.0,
         new DashStyle([6, 4], 0));
+
+    private static readonly IPen DimmedDirectPen = new Pen(new SolidColorBrush(Color.FromArgb(0x44, 0x33, 0xFF, 0x44)), 1.8);
+    private static readonly IPen DimmedWebRtcPen = new Pen(new SolidColorBrush(Color.FromArgb(0x50, 0x4E, 0xD8, 0xFF)), 1.8);
+    private static readonly IPen DimmedRemotePen = new Pen(
+        new SolidColorBrush(Color.FromArgb(0x38, 0xCC, 0xFF, 0xCC)),
+        1.6,
+        new DashStyle([6, 4], 0));
+
+    private static readonly IPen BestPathHaloPen = new Pen(new SolidColorBrush(Color.FromArgb(0x55, 0xFF, 0xB2, 0x00)), 8.5, lineCap: PenLineCap.Round);
+    private static readonly IPen BestPathLinePen = new Pen(new SolidColorBrush(Color.FromArgb(0xFF, 0xFF, 0xC8, 0x32)), 3.2, lineCap: PenLineCap.Round);
+    private static readonly IBrush BestPathArrowBrush = new SolidColorBrush(Color.FromRgb(0xFF, 0xD4, 0x47));
+    private static readonly IBrush RouteHudTextBrush = new SolidColorBrush(Color.FromRgb(0xFF, 0xE2, 0x8A));
+    private static readonly IPen RouteHudBorderPen = new Pen(new SolidColorBrush(Color.FromArgb(0xAA, 0xFF, 0xB2, 0x00)), 1.0);
 
     private static readonly IBrush LatencyBgBrush = new SolidColorBrush(Color.FromArgb(0xB8, 0x28, 0x28, 0x28));
     private static readonly IBrush LatencyTextBrush = new SolidColorBrush(Color.FromRgb(0xE6, 0xE6, 0xE6));
@@ -158,22 +173,91 @@ public class ZoomableNetworkMapControl : Control
         return defaultAvatarBitmap;
     }
 
-    private void OnMeshCoreChanged(Core? oldCore, Core? newCore)
+    private Core? attachedCore;
+
+    protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
     {
-        if (oldCore != null)
+        base.OnAttachedToVisualTree(e);
+        if (MeshCore != null && !ReferenceEquals(attachedCore, MeshCore))
         {
-            oldCore.NetworkAdded -= OnNetworkAdded;
-            oldCore.NetworkRemoved -= OnNetworkRemoved;
-            foreach (var net in subscribedNetworks.ToList())
+            OnMeshCoreChanged(attachedCore, MeshCore);
+        }
+    }
+
+    protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        base.OnDetachedFromVisualTree(e);
+        DetachCore(attachedCore);
+        attachedCore = null;
+        ClearAvatarCache();
+    }
+
+    protected override void OnSizeChanged(SizeChangedEventArgs e)
+    {
+        base.OnSizeChanged(e);
+        if (nodePositions.Count == 0 && e.NewSize.Width > 10 && e.NewSize.Height > 10 && MeshCore != null)
+        {
+            RefreshLayout(autoArrangeIfEmpty: true);
+        }
+    }
+
+    private void ClearAvatarCache()
+    {
+        foreach (var bmp in avatarCache.Values)
+        {
+            try
             {
-                UnsubscribeNetwork(net);
+                bmp.Dispose();
+            }
+            catch
+            {
             }
         }
+        avatarCache.Clear();
+    }
+
+    private void OnAvatarsChanged(object? sender, EventArgs e)
+    {
+        Dispatcher.UIThread.Post(() =>
+        {
+            ClearAvatarCache();
+            InvalidateVisual();
+        });
+    }
+
+    private void DetachCore(Core? oldCore)
+    {
+        if (oldCore == null)
+        {
+            return;
+        }
+
+        oldCore.NetworkAdded -= OnNetworkAdded;
+        oldCore.NetworkRemoved -= OnNetworkRemoved;
+        if (oldCore.AvatarManager is AvaloniaAvatarManager oldAvatars)
+        {
+            oldAvatars.AvatarsChanged -= OnAvatarsChanged;
+        }
+        foreach (var net in subscribedNetworks.ToList())
+        {
+            UnsubscribeNetwork(net);
+        }
+    }
+
+    private void OnMeshCoreChanged(Core? oldCore, Core? newCore)
+    {
+        DetachCore(oldCore ?? attachedCore);
+        attachedCore = newCore;
+        ClearAvatarCache();
 
         if (newCore != null)
         {
             newCore.NetworkAdded += OnNetworkAdded;
             newCore.NetworkRemoved += OnNetworkRemoved;
+            if (newCore.AvatarManager is AvaloniaAvatarManager newAvatars)
+            {
+                newAvatars.AvatarsChanged += OnAvatarsChanged;
+            }
             foreach (var net in newCore.Networks)
             {
                 SubscribeNetwork(net);
@@ -235,10 +319,15 @@ public class ZoomableNetworkMapControl : Control
 
     public void RefreshLayout(bool autoArrangeIfEmpty = false)
     {
+        ComputeLayoutPositions(autoArrangeIfEmpty);
+        InvalidateVisual();
+    }
+
+    private void ComputeLayoutPositions(bool autoArrangeIfEmpty)
+    {
         var core = MeshCore;
         if (core == null)
         {
-            InvalidateVisual();
             return;
         }
 
@@ -280,8 +369,6 @@ public class ZoomableNetworkMapControl : Control
 
             groupOffsetX += 460;
         }
-
-        InvalidateVisual();
     }
 
     public void AutoArrange()
@@ -327,17 +414,22 @@ public class ZoomableNetworkMapControl : Control
             return;
         }
 
-        // Compute layout lazily once control has real dimensions
+        // Compute initial positions cleanly without calling InvalidateVisual() inside Render()
         if (nodePositions.Count == 0 && bounds.Width > 10 && bounds.Height > 10)
         {
-            RefreshLayout(autoArrangeIfEmpty: true);
+            ComputeLayoutPositions(autoArrangeIfEmpty: true);
         }
 
+        string? activeRouteSummary = null;
         using (context.PushTransform(Matrix.CreateScale(zoom, zoom) * Matrix.CreateTranslation(pan.X, pan.Y)))
         {
             foreach (var net in core.Networks)
             {
-                RenderNetwork(context, core, net);
+                var summary = RenderNetwork(context, core, net);
+                if (!string.IsNullOrEmpty(summary))
+                {
+                    activeRouteSummary = summary;
+                }
             }
         }
 
@@ -356,14 +448,55 @@ public class ZoomableNetworkMapControl : Control
 
         // Subtle zoom badge in bottom-left corner
         DrawZoomHud(context, bounds);
+
+        // Best-path HUD pill when a remote node is selected
+        if (!string.IsNullOrEmpty(activeRouteSummary))
+        {
+            DrawRouteHud(context, bounds, activeRouteSummary);
+        }
     }
 
-    private void RenderNetwork(DrawingContext context, Core core, Network net)
+    private string? RenderNetwork(DrawingContext context, Core core, Network net)
     {
         var nodes = net.Nodes.Values.ToList();
         if (nodes.Count == 0)
         {
-            return;
+            return null;
+        }
+
+        // Compute best weighted Dijkstra path if a remote node in this network is selected
+        RoutePath? bestPath = null;
+        var bestPathEdges = new Dictionary<string, (string FromId, string ToId)>(StringComparer.OrdinalIgnoreCase);
+        var transitNodeIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        string? routeSummary = null;
+
+        if (SelectedNode != null &&
+            ReferenceEquals(SelectedNode.Network, net) &&
+            !string.Equals(SelectedNode.NodeID, net.LocalNode.NodeID, StringComparison.OrdinalIgnoreCase))
+        {
+            bestPath = net.GetBestPath(SelectedNode.NodeID);
+            if (bestPath != null && bestPath.NodeIds.Count >= 2)
+            {
+                var names = new List<string>(bestPath.NodeIds.Count);
+                for (int i = 0; i < bestPath.NodeIds.Count; i++)
+                {
+                    var id = bestPath.NodeIds[i];
+                    var hopNode = net.GetNode(id);
+                    names.Add(hopNode?.NickName ?? ShortId(id));
+                    if (i > 0 && i < bestPath.NodeIds.Count - 1)
+                    {
+                        transitNodeIds.Add(id);
+                    }
+                    if (i + 1 < bestPath.NodeIds.Count)
+                    {
+                        var nextId = bestPath.NodeIds[i + 1];
+                        var eKey = MakeEdgeKey(id, nextId);
+                        bestPathEdges[eKey] = (id, nextId);
+                    }
+                }
+                var hopWord = bestPath.HopCount == 1 ? "hop" : "hops";
+                routeSummary = $"Best path: {string.Join(" → ", names)} ({bestPath.HopCount} {hopWord} • cost {bestPath.TotalCost:0})";
+            }
         }
 
         // Precompute pod & avatar rectangles for each node
@@ -411,9 +544,14 @@ public class ZoomableNetworkMapControl : Control
         context.DrawRectangle(NetworkBgBrush, NetworkBorderPen, netRect, 16, 16);
         context.DrawText(netTitleFt, new Point(netRect.X + 16, netRect.Y + 10));
 
-        // Draw smooth cubic Bezier connections underneath nodes, then draw latency badges on top of all edges
+        // Pass 1: Draw non-highlighted connections (dimmed when a best path is active)
+        // Pass 2: Draw highlighted best-path edges on top with glow + directional arrow
+        // Pass 3: Draw latency badges on top of all curves
         var drawnEdges = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var linkBadges = new List<(Point Midpoint, string Text)>();
+        var highlightedCurves = new List<(Rect FromRect, Rect ToRect)>();
+        var linkBadges = new List<(Point Midpoint, string Text, bool OnBestPath)>();
+        var hasBestPath = bestPathEdges.Count > 0;
+
         foreach (var conn in net.Connections)
         {
             if (conn.NodeLocal == null || conn.NodeRemote == null)
@@ -427,7 +565,7 @@ public class ZoomableNetworkMapControl : Control
 
             var idA = conn.NodeLocal.NodeID;
             var idB = conn.NodeRemote.NodeID;
-            var edgeKey = string.CompareOrdinal(idA, idB) <= 0 ? $"{idA}|{idB}" : $"{idB}|{idA}";
+            var edgeKey = MakeEdgeKey(idA, idB);
             if (!drawnEdges.Add(edgeKey))
             {
                 continue;
@@ -442,28 +580,49 @@ public class ZoomableNetworkMapControl : Control
 
             var isLocal = conn is LocalNodeConnection;
             var isWebRtc = conn is LocalNodeConnection localConn && localConn.Transport is WebRtcTransport;
-            var pen = isWebRtc ? WebRtcConnectionPen : (isLocal ? DirectConnectionPen : RemoteConnectionPen);
+            var isOnBestPath = bestPathEdges.TryGetValue(edgeKey, out var directedHop);
 
-            var midpoint = DrawBezierConnection(context, rectA, rectB, pen);
+            Point midpoint;
+            if (isOnBestPath)
+            {
+                var fromRect = string.Equals(directedHop.FromId, idA, StringComparison.OrdinalIgnoreCase) ? rectA : rectB;
+                var toRect = string.Equals(directedHop.FromId, idA, StringComparison.OrdinalIgnoreCase) ? rectB : rectA;
+                highlightedCurves.Add((fromRect, toRect));
+                midpoint = ComputeBezierMidpoint(fromRect, toRect);
+            }
+            else
+            {
+                var pen = hasBestPath
+                    ? (isWebRtc ? DimmedWebRtcPen : (isLocal ? DimmedDirectPen : DimmedRemotePen))
+                    : (isWebRtc ? WebRtcConnectionPen : (isLocal ? DirectConnectionPen : RemoteConnectionPen));
+                midpoint = DrawBezierConnection(context, rectA, rectB, pen, drawDirectionArrow: false);
+            }
 
             if (conn is LocalNodeConnection readyConn)
             {
                 var badgeText = isWebRtc
                     ? (readyConn.Latency > 0 ? $"WebRTC • {readyConn.Latency:0} ms" : "WebRTC")
                     : (readyConn.Latency > 0 ? $"{readyConn.Latency:0} ms" : "TCP");
-                linkBadges.Add((midpoint, badgeText));
+                linkBadges.Add((midpoint, badgeText, isOnBestPath));
             }
         }
 
-        foreach (var (midpoint, badgeText) in linkBadges)
+        // Draw highlighted best-path curves on top of dimmed links
+        foreach (var (fromRect, toRect) in highlightedCurves)
         {
-            var ft = CreateText(badgeText, 10, LatencyTextBrush, FontWeight.Medium);
+            DrawBezierConnection(context, fromRect, toRect, BestPathHaloPen, drawDirectionArrow: false);
+            DrawBezierConnection(context, fromRect, toRect, BestPathLinePen, drawDirectionArrow: true);
+        }
+
+        foreach (var (midpoint, badgeText, onBestPath) in linkBadges)
+        {
+            var ft = CreateText(badgeText, 10, onBestPath ? RouteHudTextBrush : LatencyTextBrush, FontWeight.Medium);
             var pillRect = new Rect(
                 midpoint.X - ft.Width / 2.0 - 6,
                 midpoint.Y - ft.Height / 2.0 - 2,
                 ft.Width + 12,
                 ft.Height + 4);
-            context.DrawRectangle(LatencyBgBrush, null, pillRect, 6, 6);
+            context.DrawRectangle(LatencyBgBrush, onBestPath ? RouteHudBorderPen : null, pillRect, 6, 6);
             context.DrawText(ft, new Point(pillRect.X + 6, pillRect.Y + 2));
         }
 
@@ -474,9 +633,11 @@ public class ZoomableNetworkMapControl : Control
             var podRect = podRects[key];
             var avRect = avatarRects[key];
             var isSelected = SelectedNode != null && string.Equals(SelectedNode.NodeID, node.NodeID, StringComparison.OrdinalIgnoreCase);
+            var isTransitHop = transitNodeIds.Contains(node.NodeID);
 
             // Translucent dark pod
-            context.DrawRectangle(PodFillBrush, isSelected ? PodSelectedPen : PodDefaultPen, podRect, 12, 12);
+            var podPen = isSelected ? PodSelectedPen : (isTransitHop ? PodTransitPen : PodDefaultPen);
+            context.DrawRectangle(PodFillBrush, podPen, podRect, 12, 12);
 
             // Subtle darker pod header strip
             var headerRect = new Rect(podRect.X + 1, podRect.Y + 1, podRect.Width - 2, PodHeaderHeight);
@@ -501,7 +662,7 @@ public class ZoomableNetworkMapControl : Control
                     context.DrawImage(avatar, avRect);
                 }
             }
-            context.DrawRectangle(null, isSelected ? AvatarSelectedPen : AvatarBorderPen, avRect, 8, 8);
+            context.DrawRectangle(null, isSelected ? AvatarSelectedPen : (isTransitHop ? PodTransitPen : AvatarBorderPen), avRect, 8, 8);
 
             // Compact file count / E2E status caption under avatar
             var subText = node.Files > 0
@@ -523,9 +684,14 @@ public class ZoomableNetworkMapControl : Control
                 context.DrawText(tipFt, new Point(tipRect.X + 8, tipRect.Y + 3));
             }
         }
+
+        return routeSummary;
     }
 
-    private static Point DrawBezierConnection(DrawingContext context, Rect a, Rect b, IPen pen)
+    private static string MakeEdgeKey(string idA, string idB) =>
+        string.CompareOrdinal(idA, idB) <= 0 ? $"{idA}|{idB}" : $"{idB}|{idA}";
+
+    private static (Point Start, Point Cp1, Point Cp2, Point End) ComputeBezierPoints(Rect a, Rect b)
     {
         var cA = a.Center;
         var cB = b.Center;
@@ -566,6 +732,27 @@ public class ZoomableNetworkMapControl : Control
             cp2 = new Point(midX, end.Y);
         }
 
+        return (start, cp1, cp2, end);
+    }
+
+    private static Point EvalBezier(Point p0, Point p1, Point p2, Point p3, double t)
+    {
+        var u = 1.0 - t;
+        var x = u * u * u * p0.X + 3 * u * u * t * p1.X + 3 * u * t * t * p2.X + t * t * t * p3.X;
+        var y = u * u * u * p0.Y + 3 * u * u * t * p1.Y + 3 * u * t * t * p2.Y + t * t * t * p3.Y;
+        return new Point(x, y);
+    }
+
+    private static Point ComputeBezierMidpoint(Rect a, Rect b)
+    {
+        var (start, cp1, cp2, end) = ComputeBezierPoints(a, b);
+        return EvalBezier(start, cp1, cp2, end, 0.5);
+    }
+
+    private static Point DrawBezierConnection(DrawingContext context, Rect a, Rect b, IPen pen, bool drawDirectionArrow)
+    {
+        var (start, cp1, cp2, end) = ComputeBezierPoints(a, b);
+
         var geo = new StreamGeometry();
         using (var ctx = geo.Open())
         {
@@ -575,10 +762,47 @@ public class ZoomableNetworkMapControl : Control
         }
         context.DrawGeometry(null, pen, geo);
 
-        // Cubic Bezier midpoint at t = 0.5
-        var mx = 0.125 * start.X + 0.375 * cp1.X + 0.375 * cp2.X + 0.125 * end.X;
-        var my = 0.125 * start.Y + 0.375 * cp1.Y + 0.375 * cp2.Y + 0.125 * end.Y;
-        return new Point(mx, my);
+        if (drawDirectionArrow)
+        {
+            // Place a crisp directional chevron at t = 0.72 (away from midpoint latency badge)
+            var tip = EvalBezier(start, cp1, cp2, end, 0.74);
+            var prev = EvalBezier(start, cp1, cp2, end, 0.66);
+            var vx = tip.X - prev.X;
+            var vy = tip.Y - prev.Y;
+            var len = Math.Sqrt(vx * vx + vy * vy);
+            if (len > 0.001)
+            {
+                var ux = vx / len;
+                var uy = vy / len;
+                const double arrowLen = 9.0;
+                const double arrowHalfWidth = 5.0;
+                var baseCenter = new Point(tip.X - ux * arrowLen, tip.Y - uy * arrowLen);
+                var leftWing = new Point(baseCenter.X - uy * arrowHalfWidth, baseCenter.Y + ux * arrowHalfWidth);
+                var rightWing = new Point(baseCenter.X + uy * arrowHalfWidth, baseCenter.Y - ux * arrowHalfWidth);
+
+                var arrowGeo = new StreamGeometry();
+                using (var actx = arrowGeo.Open())
+                {
+                    actx.BeginFigure(tip, true);
+                    actx.LineTo(leftWing);
+                    actx.LineTo(rightWing);
+                    actx.EndFigure(true);
+                }
+                context.DrawGeometry(BestPathArrowBrush, null, arrowGeo);
+            }
+        }
+
+        return EvalBezier(start, cp1, cp2, end, 0.5);
+    }
+
+    private void DrawRouteHud(DrawingContext context, Rect bounds, string summary)
+    {
+        var ft = CreateText(summary, 11.5, RouteHudTextBrush, FontWeight.SemiBold);
+        var w = Math.Min(bounds.Width - 24, ft.Width + 20);
+        var h = ft.Height + 10;
+        var rect = new Rect((bounds.Width - w) / 2.0, 12, w, h);
+        context.DrawRectangle(NoticeBgBrush, RouteHudBorderPen, rect, 8, 8);
+        context.DrawText(ft, new Point(rect.X + 10, rect.Y + 5));
     }
 
     private double DrawNoticeBanner(DrawingContext context, string message, double topY)

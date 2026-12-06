@@ -31,6 +31,7 @@ namespace Meshwork.Backend.Core.Protocol
 		public ChatRoomInfo[] KnownChatRooms;
 		public MemoInfo[] KnownMemos;
 		public DestinationInfo[] DestinationInfos;
+		public bool? CanRelay;
 	}
 
 	public struct HelloInfo
@@ -65,6 +66,9 @@ namespace Meshwork.Backend.Core.Protocol
 		public int ProtocolVersion;
 		public string NetworkName;
 		public string NickName;
+		public byte[] TransportTranscriptHash;
+		public byte[] ChallengeNonce;
+		public byte[] EchoedChallengeNonce;
 	}
 
 	public class SharedDirectoryInfo : ISharedListing

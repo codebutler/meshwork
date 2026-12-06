@@ -84,23 +84,34 @@ namespace Meshwork.Backend.Core
 		{
 			var p = new Message(network, MessageType.Auth);
 			p.To = messageTo.NodeId;
-			var c = new AuthInfo();
-			c.ProtocolVersion = Core.ProtocolVersion;
-			c.NetworkName = network.NetworkName;
-			c.NickName = network.LocalNode.NickName;
+			var localConn = connection as LocalNodeConnection;
+			var challenge = System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
+			if (localConn != null) {
+				localConn.ExpectedAuthChallenge = challenge;
+			}
+			var c = new AuthInfo {
+				ProtocolVersion = Core.ProtocolVersion,
+				NetworkName = network.NetworkName,
+				NickName = network.LocalNode.NickName,
+				TransportTranscriptHash = localConn?.TransportTranscriptHash,
+				ChallengeNonce = challenge
+			};
 			p.Content = c;
 			return p;
 		}
 
-		public Message CreateAuthReplyMessage(INodeConnection connection, TrustedNodeInfo messageTo)
+		public Message CreateAuthReplyMessage(INodeConnection connection, TrustedNodeInfo messageTo, byte[] echoedChallenge = null)
 		{
 			var p = new Message(network, MessageType.AuthReply);
 			p.To = messageTo.NodeId;
-			var c = new AuthInfo();
-			c.ProtocolVersion = Core.ProtocolVersion;
-			c.NetworkName = network.NetworkName;
-			c.NickName = network.LocalNode.NickName;
-			c.NetworkName = network.NetworkName;
+			var localConn = connection as LocalNodeConnection;
+			var c = new AuthInfo {
+				ProtocolVersion = Core.ProtocolVersion,
+				NetworkName = network.NetworkName,
+				NickName = network.LocalNode.NickName,
+				TransportTranscriptHash = localConn?.TransportTranscriptHash,
+				EchoedChallengeNonce = echoedChallenge
+			};
 			p.Content = c;
 			return p;
 		}
@@ -264,6 +275,7 @@ namespace Meshwork.Backend.Core
 			}
 			nodeInfo.ClientName = network.LocalNode.ClientName;
 			nodeInfo.ClientVersion = network.LocalNode.ClientVersion;
+			nodeInfo.CanRelay = network.LocalNode.CanRelay;
 			if (t?.AllowSharedFiles ?? false) {
 				nodeInfo.Bytes = network.LocalNode.Bytes;
 				nodeInfo.Files = network.LocalNode.Files;
@@ -346,7 +358,11 @@ namespace Meshwork.Backend.Core
 		{			
 			var info = new SharedDirectoryInfo(directory);
 			
-			info.Files = directory.Files.Select(f => new SharedFileListing((LocalFile)f, false)).ToArray();
+			info.Files = directory.Files
+				.OfType<LocalFile>()
+				.Where(f => !string.IsNullOrEmpty(f.InfoHash))
+				.Select(f => new SharedFileListing(f, false))
+				.ToArray();
 			info.Directories = directory.Directories.Select(d => d.Name).ToArray();
 
 			var message = new Message (network, MessageType.RespondDirListing);
@@ -438,7 +454,7 @@ namespace Meshwork.Backend.Core
 
 		public Message CreateTransportDataMessage (Node to, string connectionId, byte[] data)
 		{
-			var msg = new Message (network, MessageType.TransportConnect);
+			var msg = new Message (network, MessageType.TransportData);
 			msg.To = to.NodeID;
 			msg.Content = new TransportDataInfo(connectionId, data);
 			return msg;

@@ -26,6 +26,8 @@ namespace Meshwork.Backend.Core
 		private TrustedNodeInfo remoteNodeInfo;
 		private Node thisNodeRemote;
 		private bool readySent;
+		private bool authVerified;
+		private byte[] expectedAuthChallenge;
 
 		private Timer pingTimer;
 		private Timer timeoutTimer;
@@ -35,6 +37,18 @@ namespace Meshwork.Backend.Core
 
 		private readonly ITransport transport;
 		private ConnectionState connectionState;
+
+		internal bool AuthVerified {
+			get => authVerified;
+			set => authVerified = value;
+		}
+
+		internal byte[] ExpectedAuthChallenge {
+			get => expectedAuthChallenge;
+			set => expectedAuthChallenge = value;
+		}
+
+		internal byte[] TransportTranscriptHash => (transport.Encryptor as AESTransportEncryptor)?.TranscriptHash;
 
 		public ConnectionState ConnectionState {
 			get => connectionState;
@@ -187,10 +201,16 @@ namespace Meshwork.Backend.Core
 
 				LoggingService.LogDebug("Local Node Connection Disconnect.");
 
-				pingTimer.Stop();
-				timeoutTimer.Stop();
+				pingTimer?.Stop();
+				timeoutTimer?.Stop();
+				pingTimer?.Dispose();
+				timeoutTimer?.Dispose();
+				pingTimer = null;
+				timeoutTimer = null;
 
 				connectionState = ConnectionState.Disconnected;
+				transport.Connected -= OnTransportConnected;
+				transport.Disconnected -= OnTransportDisconnected;
 				transport.Disconnect();
 
 				transport.Network.RemoveConnection(this);
@@ -241,6 +261,7 @@ namespace Meshwork.Backend.Core
 		internal void RaiseConnectionReady()
 		{
 			connectionState = ConnectionState.Ready;
+			transport.Network.InvalidateRoutingTable();
 			LoggingService.LogInfo("Connection to {0} is ready.", NodeRemote.NickName);
 			ConnectionReady?.Invoke(this);
 			Ping();
@@ -249,15 +270,24 @@ namespace Meshwork.Backend.Core
 		private void PingTimerElapsed(object o, ElapsedEventArgs args)
 		{
 			if (connectionState == ConnectionState.Ready) {
-				Ping();
+				try {
+					Ping();
+				} catch (InvalidOperationException) {
+					// Disconnected concurrently
+				} catch (Exception ex) {
+					LoggingService.LogWarning("Ping send failed: {0}", ex.Message);
+				}
 			}
 		}
 
 		private void Ping()
 		{
+			if (connectionState != ConnectionState.Ready || NodeRemote == null) {
+				return;
+			}
 			pingSent = DateTime.UtcNow;
 			SendMessage(transport.Network.MessageBuilder.CreatePingMessage(NodeRemote, (ulong)pingSent.Ticks));
-			timeoutTimer.Start();
+			timeoutTimer?.Start();
 		}
 
 		private void TimeOutTimerElapsed(object o, ElapsedEventArgs args)
@@ -270,7 +300,11 @@ namespace Meshwork.Backend.Core
 			timeoutTimer.Stop();
 
 			if (timestamp == (ulong)pingSent.Ticks) {
+				var previousLatency = latency;
 				latency = DateTime.UtcNow.Subtract(pingSent).TotalMilliseconds;
+				if (previousLatency <= 0 || Math.Abs(latency - previousLatency) > Math.Max(5.0, previousLatency * 0.2)) {
+					transport.Network.InvalidateRoutingTable();
+				}
 				PongReceived?.Invoke(this);
 				if (connectionState == ConnectionState.Ready) {
 					pingTimer.Start();
@@ -282,6 +316,7 @@ namespace Meshwork.Backend.Core
 
 		private void ReceivedMessage(IAsyncResult result)
 		{
+			var shouldContinueReading = false;
 			try {
 				if (connectionState == ConnectionState.Disconnected) {
 					LoggingService.LogWarning("LocalNodeConnection: Ignored message received after connection was closed.");
@@ -293,17 +328,21 @@ namespace Meshwork.Backend.Core
 					return;
 				}
 
+				shouldContinueReading = true;
+
 				Message message;
 				string messageFrom = null;
 				try {
 					message = Message.Parse(transport.Network, messageData, out messageFrom);
-				} catch (InvalidSignatureException) {
-					if (string.IsNullOrEmpty(messageFrom) ||
-					    (remoteNodeInfo != null && messageFrom == remoteNodeInfo.NodeId)) {
-						throw;
+				} catch (Exception parseEx) {
+					// If this is a forwarded packet from a remote node (not our direct peer), drop it without killing our direct link
+					if (remoteNodeInfo != null &&
+					    !string.IsNullOrEmpty(messageFrom) &&
+					    !string.Equals(messageFrom, remoteNodeInfo.NodeId, StringComparison.OrdinalIgnoreCase)) {
+						LoggingService.LogWarning("Dropped invalid forwarded packet from {0}: {1}", messageFrom, parseEx.Message);
+						return;
 					}
-					LoggingService.LogWarning("Ignored message with invalid signature from {0}", messageFrom);
-					return;
+					throw;
 				}
 
 				var info = new ReceivedMessageInfo {
@@ -328,19 +367,20 @@ namespace Meshwork.Backend.Core
 						throw new Exception("You cannot connect to yourself!");
 					}
 
-					if (!transport.Network.TrustedNodes.ContainsKey(nodeId)) {
+					if (!transport.Network.TryGetTrustedNode(nodeId, out var existingTrusted)) {
 						var acceptKey = transport.Network.RaiseReceivedKey(this, keyInfo);
 						if (acceptKey) {
 							var nick = string.IsNullOrWhiteSpace(keyInfo.Info) ? $"[{nodeId[..12]}]" : keyInfo.Info;
 							var trustedNode = new TrustedNodeInfo(nick, nodeId, publicKey.Fingerprint);
 							transport.Network.AddTrustedNode(trustedNode);
 							transport.Network.Core.Settings.SyncNetworkInfoAndSave(transport.Network.Core);
+							existingTrusted = trustedNode;
 						} else {
 							throw new ConnectNotTrustedException();
 						}
 					}
 
-					if (!transport.Network.TrustedNodes[nodeId].AllowConnect) {
+					if (!existingTrusted.AllowConnect) {
 						throw new ConnectNotAllowedException(nodeId);
 					}
 
@@ -350,19 +390,20 @@ namespace Meshwork.Backend.Core
 						}
 					}
 
-					remoteNodeInfo = transport.Network.TrustedNodes[nodeId];
-					if (!transport.Network.Nodes.ContainsKey(RemoteNodeInfo.NodeId)) {
-						var node = new Node(transport.Network, RemoteNodeInfo.NodeId) {
+					remoteNodeInfo = existingTrusted;
+					if (!transport.Network.TryGetNode(RemoteNodeInfo.NodeId, out var existingNode)) {
+						existingNode = new Node(transport.Network, RemoteNodeInfo.NodeId) {
 							NickName = string.IsNullOrWhiteSpace(RemoteNodeInfo.Identifier)
 								? RemoteNodeInfo.NodeId[..12]
 								: RemoteNodeInfo.Identifier,
 							Verified = true
 						};
-						transport.Network.AddNode(node);
+						transport.Network.AddNode(existingNode);
 					}
-					NodeRemote = transport.Network.Nodes[RemoteNodeInfo.NodeId];
+					NodeRemote = existingNode;
 
 					if (transport.Incoming) {
+						ConnectionState = ConnectionState.Authenticating;
 						SendMessage(transport.Network.MessageBuilder.CreateMyKeyMessage(null));
 					} else {
 						ConnectionState = ConnectionState.Authenticating;
@@ -372,14 +413,26 @@ namespace Meshwork.Backend.Core
 						SendMessage(m);
 					}
 				} else {
+					// Enforce strict handshake state machine before Ready
+					if (connectionState != ConnectionState.Ready) {
+						var allowedBeforeReady = message.Type == MessageType.Auth ||
+						                         message.Type == MessageType.AuthReply ||
+						                         message.Type == MessageType.CriticalError ||
+						                         (message.Type == MessageType.Ready && authVerified);
+						if (!allowedBeforeReady) {
+							throw new Exception($"Unexpected {message.Type} before connection handshake completed.");
+						}
+					}
+
 					transport.Network.ProcessMessage(info);
 				}
-
-				if (connectionState != ConnectionState.Disconnected) {
+			} catch (Exception ex) {
+				shouldContinueReading = false;
+				Disconnect(ex);
+			} finally {
+				if (shouldContinueReading && connectionState != ConnectionState.Disconnected) {
 					ReceiveMessage();
 				}
-			} catch (Exception ex) {
-				Disconnect(ex);
 			}
 		}
 	}

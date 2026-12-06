@@ -62,8 +62,9 @@ namespace Meshwork.Backend.Core.Transport
 			transportState = TransportState.Connecting;
 			connectCallback = callback;
 
-			if (address.IsIPv6LinkLocal && core != null) {
-				address.ScopeId = core.Settings.IPv6LinkLocalInterfaceIndex;
+			var resolvedCore = core ?? Network?.Core;
+			if (address.IsIPv6LinkLocal && resolvedCore != null && resolvedCore.Settings.IPv6LinkLocalInterfaceIndex >= 0) {
+				address.ScopeId = resolvedCore.Settings.IPv6LinkLocalInterfaceIndex;
 			}
 
 			var remoteEndpoint = new IPEndPoint(address, port);
