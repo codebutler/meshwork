@@ -24,6 +24,7 @@ namespace Meshwork.Backend.Core.Transport
 		private Network network;
 		private ITransportEncryptor encryptor;
 		private readonly object receiveLock = new object();
+		private readonly SemaphoreSlim receiveAsyncLock = new SemaphoreSlim(1, 1);
 		private readonly object sendMessageLock = new object();
 		private readonly object sendQueueInitLock = new object();
 		private Channel<(byte[] Buffer, TaskCompletionSource<object> Tcs)> sendChannel;
@@ -229,14 +230,53 @@ namespace Meshwork.Backend.Core.Transport
 			}
 		}
 
-		public Task<byte[]> ReceiveMessageAsync(CancellationToken ct = default)
+		public virtual Task<int> ReceiveAsync(byte[] buffer, int offset, int size, CancellationToken ct = default)
 		{
-			return Task.Run(() => ReceiveMessage(), ct);
+			return Task.Run(() => Receive(buffer, offset, size), ct);
+		}
+
+		public async Task<byte[]> ReceiveMessageAsync(CancellationToken ct = default)
+		{
+			try {
+				await receiveAsyncLock.WaitAsync(ct).ConfigureAwait(false);
+				try {
+					var messageSizeBytes = new byte[4];
+					var count = await ReceiveAsync(messageSizeBytes, 0, 4, ct).ConfigureAwait(false);
+					if (count != 4) {
+						if (count == 0) {
+							return null;
+						}
+						throw new Exception($"Received wrong amount in message size! Got: {count}, Expected: 4");
+					}
+
+					var dataLength = BinaryPrimitives.ReadInt32LittleEndian(messageSizeBytes);
+					if (dataLength <= 0 || dataLength > MaxFrameSize + 64) {
+						throw new ProtocolViolationException($"Invalid transport frame size: {dataLength} (max {MaxFrameSize}).");
+					}
+
+					var messageBytes = new byte[dataLength];
+					count = await ReceiveAsync(messageBytes, 0, dataLength, ct).ConfigureAwait(false);
+					if (count != dataLength) {
+						throw new Exception($"Received wrong amount! Got: {count}, Expected: {dataLength}");
+					}
+
+					if (encryptor != null) {
+						messageBytes = encryptor.Decrypt(messageBytes);
+					}
+
+					return messageBytes;
+				} finally {
+					receiveAsyncLock.Release();
+				}
+			} catch (Exception ex) {
+				Disconnect(ex);
+				return null;
+			}
 		}
 
 		public IAsyncResult BeginReceive(byte[] buffer, int offset, int size, AsyncCallback callback, object state)
 		{
-			return ToApm(Task.Run(() => Receive(buffer, offset, size)), callback, state);
+			return ToApm(ReceiveAsync(buffer, offset, size), callback, state);
 		}
 
 		public int EndReceive(IAsyncResult asyncResult)
@@ -269,7 +309,7 @@ namespace Meshwork.Backend.Core.Transport
 
 		public IAsyncResult BeginReceiveMessage(AsyncCallback callback, object state)
 		{
-			return ToApm(Task.Run(() => ReceiveMessage()), callback, state);
+			return ToApm(ReceiveMessageAsync(), callback, state);
 		}
 
 		public byte[] EndReceiveMessage(IAsyncResult asyncResult)

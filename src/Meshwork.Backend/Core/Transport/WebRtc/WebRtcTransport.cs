@@ -32,7 +32,9 @@ namespace Meshwork.Backend.Core.Transport.WebRtc
         private readonly object queueLock = new object();
         private readonly object sendLock = new object();
         private readonly object receiveReadLock = new object();
+        private readonly SemaphoreSlim receiveReadAsyncLock = new SemaphoreSlim(1, 1);
         private readonly object disconnectLock = new object();
+        private TaskCompletionSource<bool> dataAvailableTcs;
         private int queuedBytes;
         private TransportCallback connectCallback;
 
@@ -104,6 +106,7 @@ namespace Meshwork.Backend.Core.Transport.WebRtc
             }
 
             bool overflow = false;
+            TaskCompletionSource<bool> toSignal = null;
             lock (queueLock) {
                 if (transportState == TransportState.Disconnected) {
                     return;
@@ -114,8 +117,11 @@ namespace Meshwork.Backend.Core.Transport.WebRtc
                     receiveQueue.Enqueue(new ArraySegment<byte>(data, 0, data.Length));
                     queuedBytes += data.Length;
                     Monitor.PulseAll(queueLock);
+                    toSignal = dataAvailableTcs;
+                    dataAvailableTcs = null;
                 }
             }
+            toSignal?.TrySetResult(true);
 
             if (overflow) {
                 Disconnect(new InvalidOperationException($"WebRTC receive buffer exceeded {MaxReceiveBufferBytes} bytes."));
@@ -152,12 +158,71 @@ namespace Meshwork.Backend.Core.Transport.WebRtc
                     pos += chunkLen;
                     remaining -= chunkLen;
                     chunksSent++;
-                    // Gentle SCTP pacing on multi-chunk frames (>128 KB) to prevent browser/SCTP buffer exhaustion
-                    if (remaining > 0 && (chunksSent & 7) == 0) {
+                    // Gentle SCTP pacing on multi-chunk frames (>128 KB) on desktop; never block single-threaded browser WASM
+                    if (!OperatingSystem.IsBrowser() && remaining > 0 && (chunksSent & 7) == 0) {
                         Thread.Sleep(1);
                     }
                 }
                 return size;
+            }
+        }
+
+        private int DrainQueuedBytesLocked(byte[] buffer, int offset, int size, int totalRead)
+        {
+            while (receiveQueue.Count > 0 && totalRead < size) {
+                var seg = receiveQueue.Peek();
+                var toCopy = Math.Min(seg.Count, size - totalRead);
+                Buffer.BlockCopy(seg.Array!, seg.Offset, buffer, offset + totalRead, toCopy);
+                totalRead += toCopy;
+                queuedBytes -= toCopy;
+
+                if (toCopy == seg.Count) {
+                    receiveQueue.Dequeue();
+                } else {
+                    var remaining = new ArraySegment<byte>(seg.Array!, seg.Offset + toCopy, seg.Count - toCopy);
+                    receiveQueue.Dequeue();
+                    if (receiveQueue.Count == 0) {
+                        receiveQueue.Enqueue(remaining);
+                    } else {
+                        var rest = receiveQueue.ToArray();
+                        receiveQueue.Clear();
+                        receiveQueue.Enqueue(remaining);
+                        foreach (var r in rest) {
+                            receiveQueue.Enqueue(r);
+                        }
+                    }
+                }
+            }
+            return totalRead;
+        }
+
+        public override async Task<int> ReceiveAsync(byte[] buffer, int offset, int size, CancellationToken ct = default)
+        {
+            if (size <= 0) {
+                throw new ArgumentException("Cannot receive <= 0 bytes", nameof(size));
+            }
+
+            await receiveReadAsyncLock.WaitAsync(ct).ConfigureAwait(false);
+            try {
+                var totalRead = 0;
+                while (totalRead < size) {
+                    Task waitTask;
+                    lock (queueLock) {
+                        totalRead = DrainQueuedBytesLocked(buffer, offset, size, totalRead);
+                        if (totalRead >= size) {
+                            return totalRead;
+                        }
+                        if (transportState == TransportState.Disconnected) {
+                            return 0;
+                        }
+                        dataAvailableTcs ??= new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                        waitTask = dataAvailableTcs.Task;
+                    }
+                    await waitTask.WaitAsync(ct).ConfigureAwait(false);
+                }
+                return totalRead;
+            } finally {
+                receiveReadAsyncLock.Release();
             }
         }
 
@@ -171,32 +236,7 @@ namespace Meshwork.Backend.Core.Transport.WebRtc
                 var totalRead = 0;
                 lock (queueLock) {
                     while (totalRead < size) {
-                        while (receiveQueue.Count > 0 && totalRead < size) {
-                            var seg = receiveQueue.Peek();
-                            var toCopy = Math.Min(seg.Count, size - totalRead);
-                            Buffer.BlockCopy(seg.Array!, seg.Offset, buffer, offset + totalRead, toCopy);
-                            totalRead += toCopy;
-                            queuedBytes -= toCopy;
-
-                            if (toCopy == seg.Count) {
-                                receiveQueue.Dequeue();
-                            } else {
-                                // Replace front segment with remaining slice
-                                var remaining = new ArraySegment<byte>(seg.Array!, seg.Offset + toCopy, seg.Count - toCopy);
-                                receiveQueue.Dequeue();
-                                if (receiveQueue.Count == 0) {
-                                    receiveQueue.Enqueue(remaining);
-                                } else {
-                                    var rest = receiveQueue.ToArray();
-                                    receiveQueue.Clear();
-                                    receiveQueue.Enqueue(remaining);
-                                    foreach (var r in rest) {
-                                        receiveQueue.Enqueue(r);
-                                    }
-                                }
-                            }
-                        }
-
+                        totalRead = DrainQueuedBytesLocked(buffer, offset, size, totalRead);
                         if (totalRead >= size) {
                             break;
                         }
@@ -218,6 +258,7 @@ namespace Meshwork.Backend.Core.Transport.WebRtc
 
         public override void Disconnect(Exception ex)
         {
+            TaskCompletionSource<bool> toSignal = null;
             lock (disconnectLock) {
                 if (transportState == TransportState.Disconnected) {
                     return;
@@ -227,8 +268,11 @@ namespace Meshwork.Backend.Core.Transport.WebRtc
                     receiveQueue.Clear();
                     queuedBytes = 0;
                     Monitor.PulseAll(queueLock);
+                    toSignal = dataAvailableTcs;
+                    dataAvailableTcs = null;
                 }
             }
+            toSignal?.TrySetResult(false);
 
             try {
                 peer.DataReceived -= OnPeerDataReceived;

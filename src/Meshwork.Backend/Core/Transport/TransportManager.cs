@@ -10,6 +10,7 @@
 using System;
 using System.Buffers.Binary;
 using System.Collections.Generic;
+using System.Threading.Tasks;
 
 namespace Meshwork.Backend.Core.Transport
 {
@@ -89,51 +90,7 @@ namespace Meshwork.Backend.Core.Transport
 						throw new ArgumentException("You can only specify a ConnectCallback for outgoing connections!");
 					}
 
-					if (transport.Encryptor != null) {
-						var ourKeyx = transport.Encryptor.CreateKeyExchange();
-						transport.Send(ourKeyx, 0, ourKeyx.Length);
-
-						var remoteKeyx = new byte[transport.Encryptor.KeyExchangeLength];
-						var received = transport.Receive(remoteKeyx, 0, remoteKeyx.Length);
-						if (received != remoteKeyx.Length) {
-							throw new Exception($"Incomplete key exchange received ({received}/{remoteKeyx.Length} bytes).");
-						}
-
-						transport.Encryptor.CompleteKeyExchange(remoteKeyx);
-					}
-
-					// Receive connection type (8B) + network ID (64B) inside an encrypted transport frame
-					var headerFrame = transport.ReceiveMessage();
-					if (headerFrame == null || headerFrame.Length != 72) {
-						throw new Exception($"Invalid encrypted transport prelude length ({headerFrame?.Length ?? 0} bytes).");
-					}
-
-					var connectionType = BinaryPrimitives.ReadUInt64LittleEndian(headerFrame.AsSpan(0, 8));
-					var networkId = Convert.ToHexString(headerFrame, 8, 64);
-
-					foreach (var network in core.Networks) {
-						if (string.Equals(network.NetworkID, networkId, StringComparison.OrdinalIgnoreCase)) {
-							transport.Network = network;
-							break;
-						}
-					}
-
-					if (transport.Network == null) {
-						throw new Exception($"Unknown network: {networkId}.");
-					}
-
-					transport.ConnectionType = connectionType;
-
-					if (connectionType == ConnectionType.NodeConnection) {
-						var connection = new LocalNodeConnection(transport);
-						transport.Operation = connection;
-						transport.Network.AddConnection(connection);
-						connection.Start();
-					} else if (connectionType == ConnectionType.TransferConnection) {
-						core.FileTransferManager.NewIncomingConnection(transport);
-					} else {
-						throw new Exception($"Unknown connection type: {connectionType}.");
-					}
+					_ = HandleIncomingTransportAsync(transport);
 				} else {
 					if (connectCallback == null) {
 						throw new ArgumentNullException(nameof(connectCallback));
@@ -145,6 +102,61 @@ namespace Meshwork.Backend.Core.Transport
 
 					LoggingService.LogInfo("Transport {0} connecting...", transport);
 					transport.Connect(OnConnected);
+				}
+			} catch (Exception ex) {
+				CleanupTransportEntry(transport);
+				transport.Disconnect(ex);
+				RaiseTransportError(transport, ex);
+			}
+		}
+
+		private async Task HandleIncomingTransportAsync(ITransport transport)
+		{
+			try {
+				if (transport.Encryptor != null) {
+					var ourKeyx = transport.Encryptor.CreateKeyExchange();
+					transport.Send(ourKeyx, 0, ourKeyx.Length);
+
+					var remoteKeyx = new byte[transport.Encryptor.KeyExchangeLength];
+					var received = await transport.ReceiveAsync(remoteKeyx, 0, remoteKeyx.Length).ConfigureAwait(false);
+					if (received != remoteKeyx.Length) {
+						throw new Exception($"Incomplete key exchange received ({received}/{remoteKeyx.Length} bytes).");
+					}
+
+					transport.Encryptor.CompleteKeyExchange(remoteKeyx);
+				}
+
+				// Receive connection type (8B) + network ID (64B) inside an encrypted transport frame
+				var headerFrame = await transport.ReceiveMessageAsync().ConfigureAwait(false);
+				if (headerFrame == null || headerFrame.Length != 72) {
+					throw new Exception($"Invalid encrypted transport prelude length ({headerFrame?.Length ?? 0} bytes).");
+				}
+
+				var connectionType = BinaryPrimitives.ReadUInt64LittleEndian(headerFrame.AsSpan(0, 8));
+				var networkId = Convert.ToHexString(headerFrame, 8, 64);
+
+				foreach (var network in core.Networks) {
+					if (string.Equals(network.NetworkID, networkId, StringComparison.OrdinalIgnoreCase)) {
+						transport.Network = network;
+						break;
+					}
+				}
+
+				if (transport.Network == null) {
+					throw new Exception($"Unknown network: {networkId}.");
+				}
+
+				transport.ConnectionType = connectionType;
+
+				if (connectionType == ConnectionType.NodeConnection) {
+					var connection = new LocalNodeConnection(transport);
+					transport.Operation = connection;
+					transport.Network.AddConnection(connection);
+					connection.Start();
+				} else if (connectionType == ConnectionType.TransferConnection) {
+					core.FileTransferManager.NewIncomingConnection(transport);
+				} else {
+					throw new Exception($"Unknown connection type: {connectionType}.");
 				}
 			} catch (Exception ex) {
 				CleanupTransportEntry(transport);
@@ -188,6 +200,11 @@ namespace Meshwork.Backend.Core.Transport
 
 		private void OnConnected(ITransport transport)
 		{
+			_ = HandleOutgoingTransportConnectedAsync(transport);
+		}
+
+		private async Task HandleOutgoingTransportConnectedAsync(ITransport transport)
+		{
 			try {
 				LoggingService.LogInfo("Transport {0} connected.", transport);
 
@@ -196,7 +213,7 @@ namespace Meshwork.Backend.Core.Transport
 					transport.Send(ourKeyx, 0, ourKeyx.Length);
 
 					var remoteKeyx = new byte[transport.Encryptor.KeyExchangeLength];
-					var received = transport.Receive(remoteKeyx, 0, remoteKeyx.Length);
+					var received = await transport.ReceiveAsync(remoteKeyx, 0, remoteKeyx.Length).ConfigureAwait(false);
 					if (received != remoteKeyx.Length) {
 						throw new Exception($"Incomplete key exchange received ({received}/{remoteKeyx.Length} bytes).");
 					}

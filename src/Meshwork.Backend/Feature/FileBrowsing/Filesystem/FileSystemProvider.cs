@@ -85,10 +85,19 @@ namespace Meshwork.Backend.Feature.FileBrowsing.Filesystem
 	    );
 		
 		
+		internal bool IsSqliteDisabled { get; }
+
 		public FileSystemProvider (Core.Core core)
 		{
 		    this.core = core;
+		    IsSqliteDisabled = OperatingSystem.IsBrowser();
             rootDirectory = new RootDirectory(core, this);
+
+		    if (IsSqliteDisabled) {
+		        yourTotalFiles = 0;
+		        yourTotalBytes = 0;
+		        return;
+		    }
 
 		    var dataDir = string.IsNullOrWhiteSpace(core.Settings.DataPath)
 		        ? Path.Combine(Path.GetTempPath(), "meshwork-data", Guid.NewGuid().ToString("N"))
@@ -395,6 +404,7 @@ namespace Meshwork.Backend.Feature.FileBrowsing.Filesystem
 
 		public long TotalDirectories {
 			get {
+				if (IsSqliteDisabled) return 0;
 				return UseConnection(delegate (IDbConnection connection) {
 					var query = "SELECT count(*) FROM directoryitems WHERE type='D'";
 					var command = connection.CreateCommand();
@@ -406,6 +416,7 @@ namespace Meshwork.Backend.Feature.FileBrowsing.Filesystem
 		}
 		public long TotalFiles {
 			get {
+				if (IsSqliteDisabled) return 0;
 				return UseConnection(delegate (IDbConnection connection) {
 					var query = "SELECT count(*) FROM directoryitems WHERE type='F'";
 					var command = connection.CreateCommand();
@@ -418,6 +429,7 @@ namespace Meshwork.Backend.Feature.FileBrowsing.Filesystem
 
 		public long TotalBytes {
 			get {
+				if (IsSqliteDisabled) return 0;
 				return UseConnection(delegate (IDbConnection connection) {
 					var query = "SELECT sum(length) FROM directoryitems WHERE type='F'";
 					var command = connection.CreateCommand();
@@ -431,6 +443,7 @@ namespace Meshwork.Backend.Feature.FileBrowsing.Filesystem
 		public long YourTotalFiles {
 			get
 			{
+				if (IsSqliteDisabled) return 0;
 			    if (yourTotalFiles != -1) {
 					return yourTotalFiles;
 				}
@@ -448,6 +461,7 @@ namespace Meshwork.Backend.Feature.FileBrowsing.Filesystem
 		public long YourTotalBytes {
 			get
 			{
+				if (IsSqliteDisabled) return 0;
 			    if (yourTotalBytes != -1) {
 					return yourTotalBytes;
 				}
@@ -471,7 +485,7 @@ namespace Meshwork.Backend.Feature.FileBrowsing.Filesystem
 				Directories = Array.Empty<string>()
 			};
 
-			if (string.IsNullOrWhiteSpace(query) || query.Length > 512) {
+			if (IsSqliteDisabled || string.IsNullOrWhiteSpace(query) || query.Length > 512) {
 				return result;
 			}
 

@@ -5,7 +5,13 @@ let exportsRef = null;
 
 function wireDataChannel(peerId, dc) {
     dc.binaryType = 'arraybuffer';
-    dc.onopen = () => exportsRef?.Meshwork?.Client?.Avalonia?.Browser?.BrowserWebRtcAdapter?.OnDataChannelOpened(peerId);
+    let openNotified = false;
+    const notifyOpen = () => {
+        if (openNotified) return;
+        openNotified = true;
+        exportsRef?.Meshwork?.Client?.Avalonia?.Browser?.BrowserWebRtcAdapter?.OnDataChannelOpened(peerId);
+    };
+    dc.onopen = notifyOpen;
     dc.onclose = () => exportsRef?.Meshwork?.Client?.Avalonia?.Browser?.BrowserWebRtcAdapter?.OnDataChannelClosed(peerId, 'channel-closed');
     dc.onerror = (ev) => exportsRef?.Meshwork?.Client?.Avalonia?.Browser?.BrowserWebRtcAdapter?.OnDataChannelClosed(peerId, ev?.message || 'channel-error');
     dc.onmessage = (ev) => {
@@ -17,6 +23,9 @@ function wireDataChannel(peerId, dc) {
     const entry = peers.get(peerId);
     if (entry) {
         entry.dc = dc;
+    }
+    if (dc.readyState === 'open') {
+        notifyOpen();
     }
 }
 
@@ -96,16 +105,25 @@ const meshworkWebRtc = {
     async addIceCandidate(peerId, candidate, sdpMid, sdpMLineIndex) {
         const entry = peers.get(peerId);
         if (!entry || !candidate) return;
+        let normalized = candidate.trim();
+        if (normalized.startsWith('a=')) normalized = normalized.slice(2);
+        if (normalized && !normalized.startsWith('candidate:')) normalized = 'candidate:' + normalized;
+        const hasMid = !!sdpMid;
+        const hasIndex = sdpMLineIndex >= 0;
         const init = {
-            candidate,
-            sdpMid: sdpMid || null,
-            sdpMLineIndex: sdpMLineIndex >= 0 ? sdpMLineIndex : null
+            candidate: normalized,
+            sdpMid: hasMid ? sdpMid : (hasIndex ? null : '0'),
+            sdpMLineIndex: hasIndex ? sdpMLineIndex : (hasMid ? null : 0)
         };
         if (!entry.remoteDescriptionSet) {
             entry.pendingCandidates.push(init);
             return;
         }
-        await entry.pc.addIceCandidate(init);
+        try {
+            await entry.pc.addIceCandidate(init);
+        } catch (err) {
+            console.warn('[meshworkWebRtc] addIceCandidate ignored:', init.candidate, err?.message || err);
+        }
     },
 
     sendData(peerId, data) {
@@ -128,12 +146,13 @@ const meshworkWebRtc = {
 
 const isBrowser = typeof window !== 'undefined';
 if (isBrowser) {
-    const { setModuleImports, getAssemblyExports, getConfig, runMain } = await dotnet
+    const dotnetRuntime = await dotnet
         .withDiagnosticTracing(false)
+        .withApplicationArgumentsFromQuery()
         .create();
 
-    setModuleImports('main.js', { meshworkWebRtc });
-    const config = getConfig();
-    exportsRef = await getAssemblyExports(config.mainAssemblyName);
-    await runMain(config.mainAssemblyName, []);
+    dotnetRuntime.setModuleImports('main.js', { meshworkWebRtc });
+    const config = dotnetRuntime.getConfig();
+    exportsRef = await dotnetRuntime.getAssemblyExports(config.mainAssemblyName);
+    await dotnetRuntime.runMain(config.mainAssemblyName, [globalThis.location.href]);
 }

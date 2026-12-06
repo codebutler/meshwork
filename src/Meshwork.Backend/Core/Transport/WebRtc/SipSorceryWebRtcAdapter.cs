@@ -61,10 +61,26 @@ namespace Meshwork.Backend.Core.Transport.WebRtc
                 pc = new RTCPeerConnection(config);
                 pc.onicecandidate += candidate => {
                     if (!disposed && candidate != null && !string.IsNullOrEmpty(candidate.candidate)) {
-                        LocalIceCandidateGenerated?.Invoke(candidate.candidate, candidate.sdpMid, candidate.sdpMLineIndex);
+                        var raw = candidate.candidate.Trim();
+                        if (raw.StartsWith("a=", StringComparison.OrdinalIgnoreCase)) {
+                            raw = raw.Substring(2);
+                        }
+                        if (!raw.StartsWith("candidate:", StringComparison.OrdinalIgnoreCase)) {
+                            raw = "candidate:" + raw;
+                        }
+                        var mid = string.IsNullOrEmpty(candidate.sdpMid) ? "0" : candidate.sdpMid;
+                        LocalIceCandidateGenerated?.Invoke(raw, mid, candidate.sdpMLineIndex);
+                    }
+                };
+                pc.oniceconnectionstatechange += state => {
+                    if (!disposed) {
+                        LoggingService.LogDebug("SipSorcery [{0}] iceConnectionState={1}", PeerLabel, state);
                     }
                 };
                 pc.onconnectionstatechange += state => {
+                    if (!disposed) {
+                        LoggingService.LogDebug("SipSorcery [{0}] connectionState={1}", PeerLabel, state);
+                    }
                     if (!disposed && (state == RTCPeerConnectionState.failed || state == RTCPeerConnectionState.closed)) {
                         ConnectionClosed?.Invoke($"WebRTC connection {state}");
                     }
@@ -155,6 +171,7 @@ namespace Meshwork.Backend.Core.Transport.WebRtc
                     type = RTCSdpType.answer,
                     sdp = remoteAnswerSdp
                 });
+                LoggingService.LogDebug("SipSorcery [{0}] setRemoteDescription(answer) => {1}", PeerLabel, setRes);
                 if (setRes != SetDescriptionResultEnum.OK) {
                     throw new InvalidOperationException($"Failed to set remote WebRTC answer: {setRes}");
                 }
@@ -180,6 +197,7 @@ namespace Meshwork.Backend.Core.Transport.WebRtc
                             return Task.CompletedTask;
                         }
                     }
+                    LoggingService.LogDebug("SipSorcery [{0}] addIceCandidate: {1}", PeerLabel, candidate);
                     pc.addIceCandidate(init);
                 }
                 return Task.CompletedTask;

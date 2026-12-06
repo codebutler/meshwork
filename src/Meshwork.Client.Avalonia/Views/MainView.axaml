@@ -112,7 +112,7 @@
                                      Padding="0"
                                      MinHeight="20"
                                      VerticalContentAlignment="Center"
-                                     Watermark="Search files…"
+                                     PlaceholderText="Search files…"
                                      Text="{Binding ToolbarSearchText}"
                                      KeyDown="OnToolbarSearchKeyDown" />
                         </StackPanel>
@@ -411,7 +411,7 @@
 
                                 <Border DockPanel.Dock="Bottom" Background="#F4F4F4" BorderBrush="#D0D0D0" BorderThickness="0,1,0,0" Padding="8,6">
                                     <Grid ColumnDefinitions="*,Auto">
-                                        <TextBox Grid.Column="0" Watermark="Type a message…" Text="{Binding ChatMessageText}" KeyDown="OnChatInputKeyDown" Margin="0,0,8,0" />
+                                        <TextBox Grid.Column="0" PlaceholderText="Type a message…" Text="{Binding ChatMessageText}" KeyDown="OnChatInputKeyDown" Margin="0,0,8,0" />
                                         <Button Grid.Column="1" Content="Send" Padding="14,5" Command="{Binding SendChatOrDmCommand}" />
                                     </Grid>
                                 </Border>
@@ -557,7 +557,7 @@
                         <Border DockPanel.Dock="Top" Classes="fadingHeader" Padding="8,6">
                             <Grid ColumnDefinitions="Auto,*,Auto,Auto,Auto">
                                 <TextBlock Text="Search:" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,8,0" />
-                                <TextBox Grid.Column="1" Watermark="Filename or keyword…" Text="{Binding SearchQuery}" KeyDown="OnSearchInputKeyDown" Margin="0,0,8,0" />
+                                <TextBox Grid.Column="1" PlaceholderText="Filename or keyword…" Text="{Binding SearchQuery}" KeyDown="OnSearchInputKeyDown" Margin="0,0,8,0" />
                                 <Button Grid.Column="2" Content="Search" Padding="12,4" Margin="0,0,6,0" Command="{Binding RunSearchCommand}" />
                                 <Button Grid.Column="3" Content="Clear" Padding="10,4" Margin="0,0,6,0" Command="{Binding ClearSearchCommand}" />
                                 <Button Grid.Column="4" Content="Download" Padding="12,4" Command="{Binding DownloadSelectedSearchResultCommand}" />
@@ -685,8 +685,8 @@
                             <DockPanel LastChildFill="True">
                                 <Border DockPanel.Dock="Top" Classes="fadingHeader" Padding="8,6">
                                     <Grid ColumnDefinitions="*,180,Auto,Auto">
-                                        <TextBox Grid.Column="0" Watermark="Paste meshwork://invite/... or 64-hex Ed25519 NodeID" Text="{Binding InviteOrKeyInput}" Margin="0,0,6,0" />
-                                        <TextBox Grid.Column="1" Watermark="Nickname (optional)" Text="{Binding PeerNickNameInput}" Margin="0,0,6,0" />
+                                        <TextBox Grid.Column="0" PlaceholderText="Paste meshwork://invite/... or 64-hex Ed25519 NodeID" Text="{Binding InviteOrKeyInput}" Margin="0,0,6,0" />
+                                        <TextBox Grid.Column="1" PlaceholderText="Nickname (optional)" Text="{Binding PeerNickNameInput}" Margin="0,0,6,0" />
                                         <Button Grid.Column="2" Content="Trust Key" Padding="10,4" Margin="0,0,6,0" Command="{Binding ImportInviteCommand}" />
                                         <Button Grid.Column="3" Content="Revoke Selected" Padding="10,4" Command="{Binding RemoveSelectedTrustedPeerCommand}" />
                                     </Grid>
@@ -719,7 +719,7 @@
                             <Grid RowDefinitions="Auto,*,4,*" Background="#FFFFFF">
                                 <Border Grid.Row="0" Classes="fadingHeader" Padding="8,6">
                                     <Grid ColumnDefinitions="*,165,Auto,Auto,Auto,Auto">
-                                        <TextBox Grid.Column="0" Watermark="wss://relay.damus.io or wss://tracker.openwebtorrent.com" Text="{Binding NewRelayUrl}" Margin="0,0,6,0" />
+                                        <TextBox Grid.Column="0" PlaceholderText="wss://relay.damus.io or wss://tracker.openwebtorrent.com" Text="{Binding NewRelayUrl}" Margin="0,0,6,0" />
                                         <ComboBox Grid.Column="1" ItemsSource="{Binding RelayKinds}" SelectedItem="{Binding SelectedRelayKind, Mode=TwoWay}" HorizontalAlignment="Stretch" Margin="0,0,6,0" />
                                         <Button Grid.Column="2" Content="Add Relay" Padding="10,4" Margin="0,0,6,0" Command="{Binding AddSignalingRelayCommand}" />
                                         <Button Grid.Column="3" Content="Remove Relay" Padding="10,4" Margin="0,0,6,0" Command="{Binding RemoveSelectedSignalingRelayCommand}" />
@@ -865,7 +865,7 @@
                             <StackPanel Spacing="6">
                                 <TextBlock Text="Shared Directories" FontWeight="SemiBold" />
                                 <Grid ColumnDefinitions="*,Auto,Auto,Auto,Auto">
-                                    <TextBox Grid.Column="0" Watermark="/path/to/shared/folder" Text="{Binding NewSharedFolderPath}" Margin="0,0,6,0" />
+                                    <TextBox Grid.Column="0" PlaceholderText="/path/to/shared/folder" Text="{Binding NewSharedFolderPath}" Margin="0,0,6,0" />
                                     <Button Grid.Column="1" Content="Browse…" Padding="10,4" Margin="0,0,6,0" Click="OnBrowseSharedFolderClick" />
                                     <Button Grid.Column="2" Content="Add" Padding="10,4" Margin="0,0,6,0" Command="{Binding AddSharedFolderCommand}" />
                                     <Button Grid.Column="3" Content="Remove" Padding="10,4" Margin="0,0,6,0" Command="{Binding RemoveSelectedSharedFolderCommand}" />
@@ -907,8 +907,8 @@
                                 <Border Height="1" Background="#D4D4D4" Margin="0,4" />
 
                                 <TextBlock Text="Add Friend by Invite URI or Ed25519 NodeID:" FontWeight="SemiBold" FontSize="12" />
-                                <TextBox Watermark="meshwork://invite/... or 64-hex NodeID" Text="{Binding InviteOrKeyInput}" />
-                                <TextBox Watermark="Optional nickname" Text="{Binding PeerNickNameInput}" />
+                                <TextBox PlaceholderText="meshwork://invite/... or 64-hex NodeID" Text="{Binding InviteOrKeyInput}" />
+                                <TextBox PlaceholderText="Optional nickname" Text="{Binding PeerNickNameInput}" />
                                 <Button Content="Add Trusted Friend" HorizontalAlignment="Right" Padding="12,5" Command="{Binding ImportInviteCommand}" />
                             </StackPanel>
                         </TabItem>
@@ -917,7 +917,7 @@
                             <StackPanel Spacing="8" Margin="0,6,0,0">
                                 <TextBlock Text="Connect directly to a trusted friend's IP address and port:" FontSize="12" />
                                 <Grid ColumnDefinitions="*,120">
-                                    <TextBox Grid.Column="0" Watermark="IP address (e.g. 127.0.0.1)" Text="{Binding ConnectAddressInput}" Margin="0,0,8,0" />
+                                    <TextBox Grid.Column="0" PlaceholderText="IP address (e.g. 127.0.0.1)" Text="{Binding ConnectAddressInput}" Margin="0,0,8,0" />
                                     <NumericUpDown Grid.Column="1" Value="{Binding ConnectPortInput}" Minimum="1" Maximum="65535" FormatString="0" />
                                 </Grid>
                                 <Button Content="Connect" HorizontalAlignment="Right" Padding="12,5" Command="{Binding ConnectTcpCommand}" />
@@ -949,8 +949,8 @@
                         <TextBlock Grid.Column="1" Text="Post Memo" FontSize="15" FontWeight="Bold" VerticalAlignment="Center" />
                         <Button Grid.Column="2" Content="✕" Padding="6,2" Background="Transparent" BorderThickness="0" Command="{Binding CloseAllDialogsCommand}" />
                     </Grid>
-                    <TextBox Watermark="Subject" Text="{Binding NewMemoSubject}" />
-                    <TextBox Watermark="Write memo text (signed automatically with your Ed25519 key)…" Text="{Binding NewMemoText}" AcceptsReturn="True" TextWrapping="Wrap" Height="150" VerticalContentAlignment="Top" />
+                    <TextBox PlaceholderText="Subject" Text="{Binding NewMemoSubject}" />
+                    <TextBox PlaceholderText="Write memo text (signed automatically with your Ed25519 key)…" Text="{Binding NewMemoText}" AcceptsReturn="True" TextWrapping="Wrap" Height="150" VerticalContentAlignment="Top" />
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
                         <Button Content="Cancel" Padding="12,5" Command="{Binding CloseAllDialogsCommand}" />
                         <Button Content="Post Signed Memo" Padding="14,5" Command="{Binding PostMemoCommand}" />
@@ -966,8 +966,8 @@
                         <TextBlock Grid.Column="1" Text="Join Chatroom" FontSize="15" FontWeight="Bold" VerticalAlignment="Center" />
                         <Button Grid.Column="2" Content="✕" Padding="6,2" Background="Transparent" BorderThickness="0" Command="{Binding CloseAllDialogsCommand}" />
                     </Grid>
-                    <TextBox Watermark="Room name (e.g. #lobby)" Text="{Binding JoinRoomName}" />
-                    <TextBox Watermark="Optional room password" PasswordChar="•" Text="{Binding JoinRoomPassword}" />
+                    <TextBox PlaceholderText="Room name (e.g. #lobby)" Text="{Binding JoinRoomName}" />
+                    <TextBox PlaceholderText="Optional room password" PasswordChar="•" Text="{Binding JoinRoomPassword}" />
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
                         <Button Content="Cancel" Padding="12,5" Command="{Binding CloseAllDialogsCommand}" />
                         <Button Content="Join Room" Padding="14,5" Command="{Binding JoinOrCreateChatCommand}" />
@@ -1011,7 +1011,7 @@
                                     <Button Grid.Column="2" Content="Browse…" Padding="8,4" Click="OnBrowseIncompleteDirClick" />
                                 </Grid>
                                 <Grid ColumnDefinitions="*,Auto,Auto,Auto,Auto">
-                                    <TextBox Grid.Column="0" Watermark="/path/to/shared/folder" Text="{Binding NewSharedFolderPath}" Margin="0,0,6,0" />
+                                    <TextBox Grid.Column="0" PlaceholderText="/path/to/shared/folder" Text="{Binding NewSharedFolderPath}" Margin="0,0,6,0" />
                                     <Button Grid.Column="1" Content="Browse…" Padding="8,4" Margin="0,0,4,0" Click="OnBrowseSharedFolderClick" />
                                     <Button Grid.Column="2" Content="Add" Padding="8,4" Margin="0,0,4,0" Command="{Binding AddSharedFolderCommand}" />
                                     <Button Grid.Column="3" Content="Remove" Padding="8,4" Margin="0,0,4,0" Command="{Binding RemoveSelectedSharedFolderCommand}" />

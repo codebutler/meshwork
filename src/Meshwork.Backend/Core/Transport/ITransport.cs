@@ -23,6 +23,7 @@ namespace Meshwork.Backend.Core.Transport
 		int Send(byte[] buffer, int offset, int size);
 		int Receive(byte[] buffer);
 		int Receive(byte[] buffer, int offset, int size);
+		Task<int> ReceiveAsync(byte[] buffer, int offset, int size, CancellationToken ct = default);
 
 		IAsyncResult BeginSend(byte[] buffer, int offset, int size, AsyncCallback callback, object state);
 		IAsyncResult BeginReceive(byte[] buffer, int offset, int size, AsyncCallback callback, object state);
