@@ -10,6 +10,19 @@ namespace Meshwork.Client.Avalonia.ViewModels;
 
 public sealed record NavigationSectionItem(int Index, string Title, string Subtitle);
 
+public sealed record BreadcrumbSegment(string Label, string FullPath);
+
+public sealed record ActiveSearchSidebarItem(string Query, string DisplayLabel, FileSearch SearchRef);
+
+public sealed record ChatRoomListEntry(
+    string RoomId,
+    string Name,
+    string NetworkName,
+    int UserCount,
+    bool HasPassword,
+    bool InRoom,
+    ChatRoom RoomRef);
+
 public sealed record PeerSummaryItem(
     string NodeId,
     string NickName,
@@ -88,6 +101,9 @@ public sealed partial class TransferItemViewModel : ObservableObject
     private string direction = string.Empty;
 
     [ObservableProperty]
+    private bool isDownload = true;
+
+    [ObservableProperty]
     private string status = string.Empty;
 
     [ObservableProperty]
@@ -95,6 +111,12 @@ public sealed partial class TransferItemViewModel : ObservableObject
 
     [ObservableProperty]
     private double progressPercent;
+
+    [ObservableProperty]
+    private string downSpeedText = "0 B/s";
+
+    [ObservableProperty]
+    private string upSpeedText = "0 B/s";
 
     [ObservableProperty]
     private string speedSummary = string.Empty;
@@ -105,11 +127,14 @@ public sealed partial class TransferItemViewModel : ObservableObject
     public void RefreshFromModel()
     {
         Direction = TransferRef.Direction.ToString();
+        IsDownload = TransferRef.Direction == FileTransferDirection.Download;
         Status = TransferRef.Status.ToString();
         StatusDetail = TransferRef.StatusDetail ?? string.Empty;
         ProgressPercent = Math.Clamp(TransferRef.Progress, 0, 100);
-        SpeedSummary = $"DL {FormatBytes((long)TransferRef.TotalDownloadSpeed)}/s | UL {FormatBytes((long)TransferRef.TotalUploadSpeed)}/s";
-        PeerSummary = $"{TransferRef.Peers?.Length ?? 0} peer(s) | {FormatBytes((long)TransferRef.BytesDownloaded)} / {FormatBytes(TransferRef.File?.Size ?? 0)}";
+        DownSpeedText = $"{FormatBytes((long)TransferRef.TotalDownloadSpeed)}/s";
+        UpSpeedText = $"{FormatBytes((long)TransferRef.TotalUploadSpeed)}/s";
+        SpeedSummary = $"DL {DownSpeedText} | UL {UpSpeedText}";
+        PeerSummary = $"{TransferRef.Peers?.Length ?? 0} peer(s) • {FormatBytes((long)TransferRef.BytesDownloaded)} / {FormatBytes(TransferRef.File?.Size ?? 0)}";
     }
 
     public static string FormatBytes(long bytes)
@@ -133,8 +158,10 @@ public sealed record ConnectionItemViewModel(
     string Address,
     string TransportType,
     string Direction,
+    bool IsIncoming,
     string StateText,
     string LatencyText,
+    string InformationText,
     LocalNodeConnection ConnectionRef);
 
 public sealed record TrustedPeerItemViewModel(

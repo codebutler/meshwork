@@ -17,6 +17,7 @@
     <ProjectReference Include="..\Meshwork.Platform\Meshwork.Platform.csproj" />
   </ItemGroup>
   <ItemGroup>
-    <AvaloniaResource Include="..\..\resources\images\meshwork.png" Link="Assets\meshwork.png" Condition="Exists('..\..\resources\images\meshwork.png')" />
+    <AvaloniaResource Include="..\..\resources\images\*.png" Link="Assets\%(Filename)%(Extension)" />
+    <AvaloniaResource Include="..\..\resources\images\stock_icons\*.png" Link="Assets\stock_icons\%(Filename)%(Extension)" />
   </ItemGroup>
 </Project>

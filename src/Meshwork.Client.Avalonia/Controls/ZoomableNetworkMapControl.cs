@@ -1,226 +1,284 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.IO;
 using System.Linq;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Media;
+using Avalonia.Media.Imaging;
+using Avalonia.Platform;
 using Avalonia.Threading;
 using Meshwork.Backend.Core;
-using Meshwork.Backend.Core.Destination;
-using BackendCore = Meshwork.Backend.Core.Core;
+using Meshwork.Backend.Core.Transport.WebRtc;
 
 namespace Meshwork.Client.Avalonia.Controls;
 
+/// <summary>
+/// Faithful Avalonia port of Meshwork's original Cairo ZoomableNetworkMap:
+/// charcoal canvas, light-gray network containers, dark translucent node pods with
+/// 40x40 rounded avatars, orange selection ring, and 8-zone smooth cubic Bezier green links.
+/// </summary>
 public class ZoomableNetworkMapControl : Control
 {
-    public static readonly StyledProperty<BackendCore?> MeshCoreProperty =
-        AvaloniaProperty.Register<ZoomableNetworkMapControl, BackendCore?>(nameof(MeshCore));
+    public static readonly StyledProperty<Core?> MeshCoreProperty =
+        AvaloniaProperty.Register<ZoomableNetworkMapControl, Core?>(nameof(MeshCore));
 
     public static readonly StyledProperty<Node?> SelectedNodeProperty =
         AvaloniaProperty.Register<ZoomableNetworkMapControl, Node?>(nameof(SelectedNode));
 
-    public BackendCore? MeshCore {
-        get => GetValue(MeshCoreProperty);
-        set => SetValue(MeshCoreProperty, value);
-    }
+    private const double AvatarDimension = 40.0;
+    private const double HalfAvatar = AvatarDimension / 2.0;
+    private const double PodPadding = 8.0;
+    private const double PodHeaderHeight = 22.0;
+    private const double PodMinWidth = 104.0;
+    private const double PodHeight = PodHeaderHeight + AvatarDimension + PodPadding * 2 + 16.0;
 
-    public Node? SelectedNode {
-        get => GetValue(SelectedNodeProperty);
-        set => SetValue(SelectedNodeProperty, value);
-    }
+    private static readonly IBrush CanvasBgBrush = new SolidColorBrush(Color.FromRgb(0x4D, 0x4D, 0x4D));
+    private static readonly IBrush NetworkBgBrush = new SolidColorBrush(Color.FromRgb(0x99, 0x99, 0x99));
+    private static readonly IPen NetworkBorderPen = new Pen(new SolidColorBrush(Color.FromRgb(0x76, 0x76, 0x76)), 1.5);
+    private static readonly IBrush NetworkTitleBrush = new SolidColorBrush(Color.FromRgb(0xF5, 0xF5, 0xF5));
+
+    private static readonly IBrush PodFillBrush = new SolidColorBrush(Color.FromArgb(0x88, 0x00, 0x00, 0x00));
+    private static readonly IBrush PodHeaderBrush = new SolidColorBrush(Color.FromArgb(0x44, 0x00, 0x00, 0x00));
+    private static readonly IPen PodSelectedPen = new Pen(new SolidColorBrush(Color.FromArgb(0xCC, 0xFF, 0xB2, 0x00)), 2.5);
+    private static readonly IPen PodDefaultPen = new Pen(new SolidColorBrush(Color.FromArgb(0x55, 0xFF, 0xFF, 0xFF)), 1.0);
+
+    private static readonly IBrush AvatarFallbackBg = new SolidColorBrush(Color.FromRgb(0xE8, 0xE8, 0xE8));
+    private static readonly IPen AvatarBorderPen = new Pen(new SolidColorBrush(Color.FromArgb(0x99, 0xD0, 0xD0, 0xD0)), 1.0);
+    private static readonly IPen AvatarSelectedPen = new Pen(new SolidColorBrush(Color.FromArgb(0xDD, 0xFF, 0xB2, 0x00)), 2.5);
+
+    private static readonly IPen DirectConnectionPen = new Pen(new SolidColorBrush(Color.FromArgb(0xAA, 0x33, 0xFF, 0x44)), 2.4);
+    private static readonly IPen WebRtcConnectionPen = new Pen(new SolidColorBrush(Color.FromArgb(0xCC, 0x4E, 0xD8, 0xFF)), 2.4);
+    private static readonly IPen RemoteConnectionPen = new Pen(
+        new SolidColorBrush(Color.FromArgb(0x88, 0xCC, 0xFF, 0xCC)),
+        2.0,
+        new DashStyle([6, 4], 0));
+
+    private static readonly IBrush LatencyBgBrush = new SolidColorBrush(Color.FromArgb(0xB8, 0x28, 0x28, 0x28));
+    private static readonly IBrush LatencyTextBrush = new SolidColorBrush(Color.FromRgb(0xE6, 0xE6, 0xE6));
+    private static readonly IBrush PodTitleBrush = new SolidColorBrush(Color.FromRgb(0xEC, 0xEC, 0xEC));
+    private static readonly IBrush PodSubBrush = new SolidColorBrush(Color.FromRgb(0xC2, 0xC2, 0xC2));
+    private static readonly IBrush NoticeBgBrush = new SolidColorBrush(Color.FromArgb(0xCC, 0x24, 0x24, 0x24));
+    private static readonly IPen NoticeBorderPen = new Pen(new SolidColorBrush(Color.FromArgb(0x88, 0xFF, 0xFF, 0xFF)), 1.0);
+
+    private static readonly IBrush LocalDotBrush = new SolidColorBrush(Color.FromRgb(0x4A, 0xDE, 0x80));
+    private static readonly IBrush RemoteDotBrush = new SolidColorBrush(Color.FromRgb(0xFB, 0xBF, 0x24));
+
+    private static Bitmap? defaultAvatarBitmap;
+    private static Bitmap? noticeIconBitmap;
+    private static Bitmap? zoomIconBitmap;
+
+    private readonly Dictionary<string, Point> nodePositions = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, Rect> podRects = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, Rect> avatarRects = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, Bitmap> avatarCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<Network> subscribedNetworks = new();
+
+    private double zoom = 1.0;
+    private Vector pan = new(0, 0);
+    private bool isPanning;
+    private string? draggingNodeKey;
+    private Point lastPointerPos;
+    private Node? hoverNode;
 
     public event Action<Node?>? NodeSelected;
     public event Action<Node>? NodeDoubleClicked;
 
-    private sealed class NodeLayout
-    {
-        public required Node Node { get; init; }
-        public Point Position { get; set; }
-        public string GroupKey { get; set; } = string.Empty;
-    }
-
-    private readonly Dictionary<string, NodeLayout> nodeLayouts = new(StringComparer.OrdinalIgnoreCase);
-    private readonly object layoutLock = new();
-
-    private double zoom = 1.0;
-    private Point panOffset = new(40, 40);
-    private NodeLayout? draggedNode;
-    private bool isPanning;
-    private Point lastPointerPos;
-    private Node? hoveredNode;
-
-    private static readonly IBrush BackgroundBrush = new SolidColorBrush(Color.Parse("#141821"));
-    private static readonly IBrush GridBrush = new SolidColorBrush(Color.Parse("#1D2330"));
-    private static readonly IBrush NetworkPanelBrush = new SolidColorBrush(Color.FromArgb(140, 32, 41, 56));
-    private static readonly IPen NetworkBorderPen = new Pen(new SolidColorBrush(Color.Parse("#334155")), 1.5);
-    private static readonly IBrush GroupPanelBrush = new SolidColorBrush(Color.FromArgb(130, 45, 55, 72));
-    private static readonly IPen GroupBorderPen = new Pen(new SolidColorBrush(Color.Parse("#475569")), 1.0);
-    private static readonly IBrush NodeCardBrush = new SolidColorBrush(Color.Parse("#1E293B"));
-    private static readonly IBrush LocalNodeCardBrush = new SolidColorBrush(Color.Parse("#1E3A5F"));
-    private static readonly IBrush SelectedCardBrush = new SolidColorBrush(Color.Parse("#294D7D"));
-    private static readonly IPen NodeBorderPen = new Pen(new SolidColorBrush(Color.Parse("#64748B")), 1.5);
-    private static readonly IPen SelectedBorderPen = new Pen(new SolidColorBrush(Color.Parse("#38BDF8")), 2.5);
-    private static readonly IPen HoveredBorderPen = new Pen(new SolidColorBrush(Color.Parse("#94A3B8")), 2.0);
-    private static readonly IPen LocalReadyLinePen = new Pen(new SolidColorBrush(Color.Parse("#22C55E")), 2.5);
-    private static readonly IPen LocalConnectingLinePen = new Pen(new SolidColorBrush(Color.Parse("#F59E0B")), 2.0, new DashStyle(new[] { 4.0, 4.0 }, 0));
-    private static readonly IPen RemoteLinePen = new Pen(new SolidColorBrush(Color.Parse("#38BDF8")), 1.75, new DashStyle(new[] { 6.0, 4.0 }, 0));
-    private static readonly IBrush TextPrimaryBrush = new SolidColorBrush(Color.Parse("#F8FAFC"));
-    private static readonly IBrush TextMutedBrush = new SolidColorBrush(Color.Parse("#94A3B8"));
-    private static readonly IBrush VerifiedBadgeBrush = new SolidColorBrush(Color.Parse("#22C55E"));
-    private static readonly IBrush UnverifiedBadgeBrush = new SolidColorBrush(Color.Parse("#F59E0B"));
-
-    private const double NodeCardWidth = 148;
-    private const double NodeCardHeight = 58;
-
     static ZoomableNetworkMapControl()
     {
-        AffectsRender<ZoomableNetworkMapControl>(MeshCoreProperty, SelectedNodeProperty);
+        MeshCoreProperty.Changed.AddClassHandler<ZoomableNetworkMapControl>((ctrl, e) =>
+            ctrl.OnMeshCoreChanged(e.OldValue as Core, e.NewValue as Core));
+        SelectedNodeProperty.Changed.AddClassHandler<ZoomableNetworkMapControl>((ctrl, _) =>
+            ctrl.InvalidateVisual());
     }
 
     public ZoomableNetworkMapControl()
     {
         ClipToBounds = true;
+        Focusable = true;
+        EnsureStaticIconsLoaded();
     }
 
-    protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
+    public Core? MeshCore
     {
-        base.OnPropertyChanged(change);
-        if (change.Property == MeshCoreProperty) {
-            if (change.OldValue is BackendCore oldCore) {
-                UnhookCore(oldCore);
+        get => GetValue(MeshCoreProperty);
+        set => SetValue(MeshCoreProperty, value);
+    }
+
+    public Node? SelectedNode
+    {
+        get => GetValue(SelectedNodeProperty);
+        set => SetValue(SelectedNodeProperty, value);
+    }
+
+    private static void EnsureStaticIconsLoaded()
+    {
+        defaultAvatarBitmap ??= TryLoadAsset("avares://Meshwork.Client.Avalonia/Assets/avatar-generic-medium.png");
+        noticeIconBitmap ??= TryLoadAsset("avares://Meshwork.Client.Avalonia/Assets/stock_icons/dialog-information_24.png");
+        zoomIconBitmap ??= TryLoadAsset("avares://Meshwork.Client.Avalonia/Assets/zoom.png");
+    }
+
+    private static Bitmap? TryLoadAsset(string uri)
+    {
+        try
+        {
+            using var stream = AssetLoader.Open(new Uri(uri));
+            return new Bitmap(stream);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private Bitmap? GetNodeAvatar(Core core, Node node)
+    {
+        if (avatarCache.TryGetValue(node.NodeID, out var cached))
+        {
+            return cached;
+        }
+
+        try
+        {
+            var bytes = core.AvatarManager?.GetAvatarBytes(node.NodeID);
+            if (bytes != null && bytes.Length > 0)
+            {
+                using var ms = new MemoryStream(bytes);
+                var bmp = new Bitmap(ms);
+                avatarCache[node.NodeID] = bmp;
+                return bmp;
             }
-            if (change.NewValue is BackendCore newCore) {
-                HookCore(newCore);
-                RefreshLayout(autoArrangeIfEmpty: true);
+        }
+        catch
+        {
+        }
+
+        return defaultAvatarBitmap;
+    }
+
+    private void OnMeshCoreChanged(Core? oldCore, Core? newCore)
+    {
+        if (oldCore != null)
+        {
+            oldCore.NetworkAdded -= OnNetworkAdded;
+            oldCore.NetworkRemoved -= OnNetworkRemoved;
+            foreach (var net in subscribedNetworks.ToList())
+            {
+                UnsubscribeNetwork(net);
             }
         }
-    }
 
-    private void HookCore(BackendCore core)
-    {
-        core.NetworkAdded += OnNetworkAdded;
-        core.NetworkRemoved += OnNetworkRemoved;
-        foreach (var net in core.Networks) {
-            HookNetwork(net);
+        if (newCore != null)
+        {
+            newCore.NetworkAdded += OnNetworkAdded;
+            newCore.NetworkRemoved += OnNetworkRemoved;
+            foreach (var net in newCore.Networks)
+            {
+                SubscribeNetwork(net);
+            }
+            RefreshLayout(autoArrangeIfEmpty: true);
         }
+
+        InvalidateVisual();
     }
 
-    private void UnhookCore(BackendCore core)
+    private void SubscribeNetwork(Network net)
     {
-        core.NetworkAdded -= OnNetworkAdded;
-        core.NetworkRemoved -= OnNetworkRemoved;
-        foreach (var net in core.Networks) {
-            UnhookNetwork(net);
+        if (!subscribedNetworks.Add(net))
+        {
+            return;
         }
-    }
 
-    private void HookNetwork(Network net)
-    {
-        net.UserOnline += OnTopologyChanged;
-        net.UserOffline += OnTopologyChanged;
-        net.UpdateNodeInfo += OnNodeUpdated;
+        net.UserOnline += OnUserOnlineOrOffline;
+        net.UserOffline += OnUserOnlineOrOffline;
+        net.UpdateNodeInfo += OnNodeInfoUpdated;
         net.ConnectionUp += OnConnectionChanged;
         net.ConnectionDown += OnConnectionChanged;
-        net.NewIncomingConnection += OnLocalConnectionChanged;
-        net.ConnectingTo += OnLocalConnectionChanged;
-        net.CleanupFinished += OnCleanupFinished;
     }
 
-    private void UnhookNetwork(Network net)
+    private void UnsubscribeNetwork(Network net)
     {
-        net.UserOnline -= OnTopologyChanged;
-        net.UserOffline -= OnTopologyChanged;
-        net.UpdateNodeInfo -= OnNodeUpdated;
+        if (!subscribedNetworks.Remove(net))
+        {
+            return;
+        }
+
+        net.UserOnline -= OnUserOnlineOrOffline;
+        net.UserOffline -= OnUserOnlineOrOffline;
+        net.UpdateNodeInfo -= OnNodeInfoUpdated;
         net.ConnectionUp -= OnConnectionChanged;
         net.ConnectionDown -= OnConnectionChanged;
-        net.NewIncomingConnection -= OnLocalConnectionChanged;
-        net.ConnectingTo -= OnLocalConnectionChanged;
-        net.CleanupFinished -= OnCleanupFinished;
     }
 
-    private void OnNetworkAdded(Network network)
+    private void OnNetworkAdded(Network net)
     {
-        HookNetwork(network);
+        SubscribeNetwork(net);
         Dispatcher.UIThread.Post(() => RefreshLayout(autoArrangeIfEmpty: true));
     }
 
-    private void OnNetworkRemoved(Network network)
+    private void OnNetworkRemoved(Network net)
     {
-        UnhookNetwork(network);
+        UnsubscribeNetwork(net);
         Dispatcher.UIThread.Post(() => RefreshLayout(autoArrangeIfEmpty: false));
     }
 
-    private void OnTopologyChanged(Network network, Node node) =>
+    private void OnUserOnlineOrOffline(Network net, Node node) =>
         Dispatcher.UIThread.Post(() => RefreshLayout(autoArrangeIfEmpty: false));
 
-    private void OnNodeUpdated(Network network, string oldNick, Node node) =>
-        Dispatcher.UIThread.Post(InvalidateVisual);
+    private void OnNodeInfoUpdated(Network net, string oldNick, Node node) =>
+        Dispatcher.UIThread.Post(() => InvalidateVisual());
 
-    private void OnConnectionChanged(INodeConnection connection) =>
-        Dispatcher.UIThread.Post(InvalidateVisual);
-
-    private void OnLocalConnectionChanged(Network network, LocalNodeConnection connection) =>
-        Dispatcher.UIThread.Post(InvalidateVisual);
-
-    private void OnCleanupFinished(object? sender, EventArgs e) =>
+    private void OnConnectionChanged(INodeConnection conn) =>
         Dispatcher.UIThread.Post(() => RefreshLayout(autoArrangeIfEmpty: false));
 
     public void RefreshLayout(bool autoArrangeIfEmpty = false)
     {
         var core = MeshCore;
-        if (core == null) {
+        if (core == null)
+        {
+            InvalidateVisual();
             return;
         }
 
-        lock (layoutLock) {
-            var activeKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            var netIndex = 0;
+        var networks = core.Networks;
+        double groupOffsetX = 0;
 
-            foreach (var network in core.Networks) {
-                var nodes = network.Nodes.Values.ToList();
-                var centerX = 280.0 + netIndex * 540.0;
-                var centerY = 230.0;
-                var radius = Math.Max(140.0, nodes.Count * 28.0);
+        for (int nIdx = 0; nIdx < networks.Length; nIdx++)
+        {
+            var net = networks[nIdx];
+            var nodes = net.Nodes.Values.ToList();
+            if (nodes.Count == 0)
+            {
+                continue;
+            }
 
-                var remoteIndex = 0;
-                var remoteCount = Math.Max(1, nodes.Count - 1);
+            var centerX = (Bounds.Width > 120 ? Bounds.Width / 2.0 : 420.0) + groupOffsetX;
+            var centerY = Bounds.Height > 120 ? Bounds.Height / 2.0 : 280.0;
 
-                foreach (var node in nodes) {
-                    var key = $"{network.NetworkID}:{node.NodeID}";
-                    activeKeys.Add(key);
+            var local = net.LocalNode;
+            var localKey = MakeNodeKey(net, local);
+            if (autoArrangeIfEmpty || !nodePositions.ContainsKey(localKey))
+            {
+                nodePositions[localKey] = new Point(centerX, centerY);
+            }
 
-                    var groupKey = GetGroupKey(node);
-                    if (!nodeLayouts.TryGetValue(key, out var existing)) {
-                        Point pos;
-                        if (node.IsMe) {
-                            pos = new Point(centerX, centerY);
-                        } else {
-                            var angle = (2.0 * Math.PI * remoteIndex) / remoteCount - Math.PI / 2.0;
-                            pos = new Point(centerX + Math.Cos(angle) * radius, centerY + Math.Sin(angle) * radius);
-                            remoteIndex++;
-                        }
-
-                        nodeLayouts[key] = new NodeLayout {
-                            Node = node,
-                            Position = pos,
-                            GroupKey = groupKey
-                        };
-                    } else {
-                        existing.GroupKey = groupKey;
-                    }
+            var others = nodes.Where(n => n != local).OrderBy(n => n.NickName).ToList();
+            double radius = Math.Max(180.0, 115.0 + others.Count * 24.0);
+            for (int i = 0; i < others.Count; i++)
+            {
+                var key = MakeNodeKey(net, others[i]);
+                if (autoArrangeIfEmpty || !nodePositions.ContainsKey(key))
+                {
+                    var angle = (2.0 * Math.PI * i / Math.Max(1, others.Count)) - Math.PI / 2.0;
+                    nodePositions[key] = new Point(
+                        centerX + Math.Cos(angle) * radius,
+                        centerY + Math.Sin(angle) * (radius * 0.78));
                 }
-                netIndex++;
             }
 
-            foreach (var staleKey in nodeLayouts.Keys.Where(k => !activeKeys.Contains(k)).ToList()) {
-                nodeLayouts.Remove(staleKey);
-            }
-
-            if (autoArrangeIfEmpty) {
-                ArrangeAllLocked();
-            }
+            groupOffsetX += 460;
         }
 
         InvalidateVisual();
@@ -228,265 +286,327 @@ public class ZoomableNetworkMapControl : Control
 
     public void AutoArrange()
     {
-        lock (layoutLock) {
-            ArrangeAllLocked();
-        }
-        InvalidateVisual();
+        nodePositions.Clear();
+        pan = new Vector(0, 0);
+        zoom = 1.0;
+        RefreshLayout(autoArrangeIfEmpty: true);
     }
 
     public void ResetView()
     {
+        pan = new Vector(0, 0);
         zoom = 1.0;
-        panOffset = new Point(40, 40);
         InvalidateVisual();
     }
 
-    private void ArrangeAllLocked()
+    public void ZoomIn()
     {
-        var core = MeshCore;
-        if (core == null) {
-            return;
-        }
-
-        var netIndex = 0;
-        foreach (var network in core.Networks) {
-            var nodes = network.Nodes.Values.ToList();
-            var centerX = Math.Max(260, (Bounds.Width > 100 ? Bounds.Width / 2.0 - 40 : 280)) + netIndex * 520.0;
-            var centerY = Math.Max(210, (Bounds.Height > 100 ? Bounds.Height / 2.0 - 40 : 220));
-            var radius = Math.Max(155.0, nodes.Count * 30.0);
-
-            var remoteIdx = 0;
-            var remoteTotal = Math.Max(1, nodes.Count(n => !n.IsMe));
-
-            foreach (var node in nodes) {
-                var key = $"{network.NetworkID}:{node.NodeID}";
-                if (!nodeLayouts.TryGetValue(key, out var layout)) {
-                    layout = new NodeLayout { Node = node, GroupKey = GetGroupKey(node) };
-                    nodeLayouts[key] = layout;
-                }
-
-                if (node.IsMe) {
-                    layout.Position = new Point(centerX, centerY);
-                } else {
-                    var angle = (2.0 * Math.PI * remoteIdx) / remoteTotal - Math.PI / 2.0;
-                    layout.Position = new Point(centerX + Math.Cos(angle) * radius, centerY + Math.Sin(angle) * radius);
-                    remoteIdx++;
-                }
-            }
-            netIndex++;
-        }
+        zoom = Math.Clamp(zoom * 1.15, 0.35, 2.5);
+        InvalidateVisual();
     }
 
-    private static string GetGroupKey(Node node)
+    public void ZoomOut()
     {
-        var dests = node.Destinations;
-        if (dests != null) {
-            foreach (var dest in dests) {
-                if (dest is IPv4Destination v4 && v4.IsExternal) {
-                    return v4.IPAddress.ToString();
-                }
-            }
-        }
-        return node.NickName;
+        zoom = Math.Clamp(zoom / 1.15, 0.35, 2.5);
+        InvalidateVisual();
     }
-
-    private Point WorldToScreen(Point world) => new(world.X * zoom + panOffset.X, world.Y * zoom + panOffset.Y);
-    private Point ScreenToWorld(Point screen) => new((screen.X - panOffset.X) / zoom, (screen.Y - panOffset.Y) / zoom);
 
     public override void Render(DrawingContext context)
     {
         base.Render(context);
-        context.DrawRectangle(BackgroundBrush, null, new Rect(0, 0, Bounds.Width, Bounds.Height));
-        DrawBackgroundGrid(context);
+        var bounds = new Rect(0, 0, Bounds.Width, Bounds.Height);
+        context.FillRectangle(CanvasBgBrush, bounds);
 
         var core = MeshCore;
-        if (core == null) {
-            DrawCenteredHint(context, "Initializing Meshwork Core...");
+        podRects.Clear();
+        avatarRects.Clear();
+
+        if (core == null || core.Networks.Length == 0)
+        {
+            DrawNoticeBanner(context, "No active Meshwork networks configured.", 20);
             return;
         }
 
-        lock (layoutLock) {
-            if (nodeLayouts.Count == 0) {
-                RefreshLayout();
-            }
+        // Compute layout lazily once control has real dimensions
+        if (nodePositions.Count == 0 && bounds.Width > 10 && bounds.Height > 10)
+        {
+            RefreshLayout(autoArrangeIfEmpty: true);
+        }
 
-            foreach (var network in core.Networks) {
-                var netNodes = nodeLayouts
-                    .Where(kvp => kvp.Key.StartsWith(network.NetworkID + ":", StringComparison.OrdinalIgnoreCase))
-                    .Select(kvp => kvp.Value)
-                    .ToList();
-
-                if (netNodes.Count == 0) {
-                    continue;
-                }
-
-                // 1. Network outer bounding box
-                var minX = netNodes.Min(n => n.Position.X - NodeCardWidth / 2.0) - 36;
-                var minY = netNodes.Min(n => n.Position.Y - NodeCardHeight / 2.0) - 48;
-                var maxX = netNodes.Max(n => n.Position.X + NodeCardWidth / 2.0) + 36;
-                var maxY = netNodes.Max(n => n.Position.Y + NodeCardHeight / 2.0) + 36;
-
-                var topLeft = WorldToScreen(new Point(minX, minY));
-                var bottomRight = WorldToScreen(new Point(maxX, maxY));
-                var netRect = new Rect(topLeft, bottomRight);
-                context.DrawRectangle(NetworkPanelBrush, NetworkBorderPen, netRect, 14, 14);
-
-                var netTitle = new FormattedText(
-                    $"{network.NetworkName} ({netNodes.Count} nodes)",
-                    CultureInfo.CurrentCulture,
-                    FlowDirection.LeftToRight,
-                    Typeface.Default,
-                    Math.Max(10, 14 * zoom),
-                    TextPrimaryBrush);
-                context.DrawText(netTitle, new Point(topLeft.X + 12, topLeft.Y + 8));
-
-                // 2. IP-grouped node clusters (when multiple nodes share an external IP)
-                foreach (var group in netNodes.GroupBy(n => n.GroupKey).Where(g => g.Count() > 1)) {
-                    var gMinX = group.Min(n => n.Position.X - NodeCardWidth / 2.0) - 14;
-                    var gMinY = group.Min(n => n.Position.Y - NodeCardHeight / 2.0) - 22;
-                    var gMaxX = group.Max(n => n.Position.X + NodeCardWidth / 2.0) + 14;
-                    var gMaxY = group.Max(n => n.Position.Y + NodeCardHeight / 2.0) + 14;
-                    var gRect = new Rect(WorldToScreen(new Point(gMinX, gMinY)), WorldToScreen(new Point(gMaxX, gMaxY)));
-                    context.DrawRectangle(GroupPanelBrush, GroupBorderPen, gRect, 10, 10);
-
-                    var groupLabel = new FormattedText(
-                        group.Key,
-                        CultureInfo.CurrentCulture,
-                        FlowDirection.LeftToRight,
-                        Typeface.Default,
-                        Math.Max(9, 11 * zoom),
-                        TextMutedBrush);
-                    context.DrawText(groupLabel, new Point(gRect.X + 8, gRect.Y + 4));
-                }
-
-                // 3. Connections (Local & Remote Multi-Hop)
-                foreach (var conn in network.Connections) {
-                    if (conn.NodeLocal == null || conn.NodeRemote == null) {
-                        continue;
-                    }
-                    var k1 = $"{network.NetworkID}:{conn.NodeLocal.NodeID}";
-                    var k2 = $"{network.NetworkID}:{conn.NodeRemote.NodeID}";
-                    if (!nodeLayouts.TryGetValue(k1, out var l1) || !nodeLayouts.TryGetValue(k2, out var l2)) {
-                        continue;
-                    }
-
-                    var p1 = WorldToScreen(l1.Position);
-                    var p2 = WorldToScreen(l2.Position);
-                    var pen = conn is LocalNodeConnection lc
-                        ? (lc.ConnectionState == ConnectionState.Ready ? LocalReadyLinePen : LocalConnectingLinePen)
-                        : RemoteLinePen;
-
-                    context.DrawLine(pen, p1, p2);
-
-                    if (conn is LocalNodeConnection localConn && localConn.Latency > 0) {
-                        var mid = new Point((p1.X + p2.X) / 2.0, (p1.Y + p2.Y) / 2.0 - 10);
-                        var latText = new FormattedText(
-                            $"{localConn.Latency:F0} ms",
-                            CultureInfo.CurrentCulture,
-                            FlowDirection.LeftToRight,
-                            Typeface.Default,
-                            10,
-                            TextMutedBrush);
-                        context.DrawText(latText, mid);
-                    }
-                }
-
-                // 4. Node cards
-                foreach (var layout in netNodes) {
-                    DrawNodeCard(context, layout);
-                }
+        using (context.PushTransform(Matrix.CreateScale(zoom, zoom) * Matrix.CreateTranslation(pan.X, pan.Y)))
+        {
+            foreach (var net in core.Networks)
+            {
+                RenderNetwork(context, core, net);
             }
         }
-    }
 
-    private void DrawNodeCard(DrawingContext context, NodeLayout layout)
-    {
-        var center = WorldToScreen(layout.Position);
-        var w = NodeCardWidth * zoom;
-        var h = NodeCardHeight * zoom;
-        var rect = new Rect(center.X - w / 2.0, center.Y - h / 2.0, w, h);
-
-        var isSelected = SelectedNode == layout.Node;
-        var isHovered = hoveredNode == layout.Node;
-        var fill = isSelected ? SelectedCardBrush : (layout.Node.IsMe ? LocalNodeCardBrush : NodeCardBrush);
-        var border = isSelected ? SelectedBorderPen : (isHovered ? HoveredBorderPen : NodeBorderPen);
-
-        context.DrawRectangle(fill, border, rect, 9, 9);
-
-        var badgeRadius = Math.Max(4.0, 5.0 * zoom);
-        var badgeBrush = layout.Node.Verified ? VerifiedBadgeBrush : UnverifiedBadgeBrush;
-        context.DrawEllipse(badgeBrush, null, new Point(rect.X + 14 * zoom, rect.Y + 18 * zoom), badgeRadius, badgeRadius);
-
-        var title = layout.Node.IsMe ? $"{layout.Node.NickName} (You)" : layout.Node.NickName;
-        if (title.Length > 18) {
-            title = title[..17] + "…";
-        }
-        var titleText = new FormattedText(
-            title,
-            CultureInfo.CurrentCulture,
-            FlowDirection.LeftToRight,
-            Typeface.Default,
-            Math.Max(9, 12 * zoom),
-            TextPrimaryBrush);
-        context.DrawText(titleText, new Point(rect.X + 24 * zoom, rect.Y + 10 * zoom));
-
-        var sub = layout.Node.Files > 0
-            ? $"{layout.Node.Files} files"
-            : $"{layout.Node.NodeID[..8]}…";
-        var subText = new FormattedText(
-            sub,
-            CultureInfo.CurrentCulture,
-            FlowDirection.LeftToRight,
-            Typeface.Default,
-            Math.Max(8, 10 * zoom),
-            TextMutedBrush);
-        context.DrawText(subText, new Point(rect.X + 12 * zoom, rect.Y + 32 * zoom));
-    }
-
-    private void DrawBackgroundGrid(DrawingContext context)
-    {
-        var step = Math.Max(16.0, 32.0 * zoom);
-        var pen = new Pen(GridBrush, 1.0);
-        var startX = panOffset.X % step;
-        var startY = panOffset.Y % step;
-        for (var x = startX; x < Bounds.Width; x += step) {
-            context.DrawLine(pen, new Point(x, 0), new Point(x, Bounds.Height));
-        }
-        for (var y = startY; y < Bounds.Height; y += step) {
-            context.DrawLine(pen, new Point(0, y), new Point(Bounds.Width, y));
-        }
-    }
-
-    private void DrawCenteredHint(DrawingContext context, string message)
-    {
-        var text = new FormattedText(
-            message,
-            CultureInfo.CurrentCulture,
-            FlowDirection.LeftToRight,
-            Typeface.Default,
-            14,
-            TextMutedBrush);
-        context.DrawText(text, new Point(
-            Math.Max(12, (Bounds.Width - text.Width) / 2.0),
-            Math.Max(12, (Bounds.Height - text.Height) / 2.0)));
-    }
-
-    private NodeLayout? HitTestNode(Point screenPos)
-    {
-        var world = ScreenToWorld(screenPos);
-        lock (layoutLock) {
-            foreach (var layout in nodeLayouts.Values.Reverse()) {
-                var rect = new Rect(
-                    layout.Position.X - NodeCardWidth / 2.0,
-                    layout.Position.Y - NodeCardHeight / 2.0,
-                    NodeCardWidth,
-                    NodeCardHeight);
-                if (rect.Contains(world)) {
-                    return layout;
-                }
+        // Render disconnected overlay notice just like original ZoomableNetworkMap.DrawOverlay
+        double noticeY = 16;
+        foreach (var net in core.Networks)
+        {
+            if (net.ReadyLocalConnections.Length == 0)
+            {
+                noticeY += DrawNoticeBanner(
+                    context,
+                    $"You are not connected to anybody on the {net.NetworkName} network.\nSelect \"Connect\" in the toolbar above to get started.",
+                    noticeY);
             }
         }
-        return null;
+
+        // Subtle zoom badge in bottom-left corner
+        DrawZoomHud(context, bounds);
+    }
+
+    private void RenderNetwork(DrawingContext context, Core core, Network net)
+    {
+        var nodes = net.Nodes.Values.ToList();
+        if (nodes.Count == 0)
+        {
+            return;
+        }
+
+        // Precompute pod & avatar rectangles for each node
+        var nodeKeyToAvatarCenter = new Dictionary<string, Point>(StringComparer.OrdinalIgnoreCase);
+        double minX = double.MaxValue, minY = double.MaxValue;
+        double maxX = double.MinValue, maxY = double.MinValue;
+
+        foreach (var node in nodes)
+        {
+            var key = MakeNodeKey(net, node);
+            if (!nodePositions.TryGetValue(key, out var center))
+            {
+                center = new Point(Bounds.Width / 2.0, Bounds.Height / 2.0);
+                nodePositions[key] = center;
+            }
+
+            var label = node == net.LocalNode ? $"{node.NickName} (You)" : (node.NickName ?? node.NodeID[..8]);
+            var labelFt = CreateText(label, 12, PodTitleBrush, FontWeight.SemiBold);
+            var podW = Math.Max(PodMinWidth, labelFt.Width + 28);
+            var podRect = new Rect(center.X - podW / 2.0, center.Y - PodHeight / 2.0, podW, PodHeight);
+            var avRect = new Rect(
+                center.X - HalfAvatar,
+                podRect.Y + PodHeaderHeight + PodPadding,
+                AvatarDimension,
+                AvatarDimension);
+
+            podRects[key] = podRect;
+            avatarRects[key] = avRect;
+            nodeKeyToAvatarCenter[key] = avRect.Center;
+
+            minX = Math.Min(minX, podRect.Left);
+            minY = Math.Min(minY, podRect.Top);
+            maxX = Math.Max(maxX, podRect.Right);
+            maxY = Math.Max(maxY, podRect.Bottom);
+        }
+
+        // Draw light-gray rounded Network background enclosure (just like original ZoomableNetworkMap)
+        var netTitleFt = CreateText(net.NetworkName, 17, NetworkTitleBrush, FontWeight.Bold);
+        var netRect = new Rect(
+            minX - 28,
+            minY - netTitleFt.Height - 28,
+            (maxX - minX) + 56,
+            (maxY - minY) + netTitleFt.Height + 52);
+
+        context.DrawRectangle(NetworkBgBrush, NetworkBorderPen, netRect, 16, 16);
+        context.DrawText(netTitleFt, new Point(netRect.X + 16, netRect.Y + 10));
+
+        // Draw smooth cubic Bezier connections underneath nodes, then draw latency badges on top of all edges
+        var drawnEdges = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var linkBadges = new List<(Point Midpoint, string Text)>();
+        foreach (var conn in net.Connections)
+        {
+            if (conn.NodeLocal == null || conn.NodeRemote == null)
+            {
+                continue;
+            }
+            if (conn is LocalNodeConnection lc && lc.ConnectionState != ConnectionState.Ready)
+            {
+                continue;
+            }
+
+            var idA = conn.NodeLocal.NodeID;
+            var idB = conn.NodeRemote.NodeID;
+            var edgeKey = string.CompareOrdinal(idA, idB) <= 0 ? $"{idA}|{idB}" : $"{idB}|{idA}";
+            if (!drawnEdges.Add(edgeKey))
+            {
+                continue;
+            }
+
+            var keyA = MakeNodeKey(net, conn.NodeLocal);
+            var keyB = MakeNodeKey(net, conn.NodeRemote);
+            if (!podRects.TryGetValue(keyA, out var rectA) || !podRects.TryGetValue(keyB, out var rectB))
+            {
+                continue;
+            }
+
+            var isLocal = conn is LocalNodeConnection;
+            var isWebRtc = conn is LocalNodeConnection localConn && localConn.Transport is WebRtcTransport;
+            var pen = isWebRtc ? WebRtcConnectionPen : (isLocal ? DirectConnectionPen : RemoteConnectionPen);
+
+            var midpoint = DrawBezierConnection(context, rectA, rectB, pen);
+
+            if (conn is LocalNodeConnection readyConn)
+            {
+                var badgeText = isWebRtc
+                    ? (readyConn.Latency > 0 ? $"WebRTC • {readyConn.Latency:0} ms" : "WebRTC")
+                    : (readyConn.Latency > 0 ? $"{readyConn.Latency:0} ms" : "TCP");
+                linkBadges.Add((midpoint, badgeText));
+            }
+        }
+
+        foreach (var (midpoint, badgeText) in linkBadges)
+        {
+            var ft = CreateText(badgeText, 10, LatencyTextBrush, FontWeight.Medium);
+            var pillRect = new Rect(
+                midpoint.X - ft.Width / 2.0 - 6,
+                midpoint.Y - ft.Height / 2.0 - 2,
+                ft.Width + 12,
+                ft.Height + 4);
+            context.DrawRectangle(LatencyBgBrush, null, pillRect, 6, 6);
+            context.DrawText(ft, new Point(pillRect.X + 6, pillRect.Y + 2));
+        }
+
+        // Render each NodeGroup pod + 40x40 rounded avatar
+        foreach (var node in nodes)
+        {
+            var key = MakeNodeKey(net, node);
+            var podRect = podRects[key];
+            var avRect = avatarRects[key];
+            var isSelected = SelectedNode != null && string.Equals(SelectedNode.NodeID, node.NodeID, StringComparison.OrdinalIgnoreCase);
+
+            // Translucent dark pod
+            context.DrawRectangle(PodFillBrush, isSelected ? PodSelectedPen : PodDefaultPen, podRect, 12, 12);
+
+            // Subtle darker pod header strip
+            var headerRect = new Rect(podRect.X + 1, podRect.Y + 1, podRect.Width - 2, PodHeaderHeight);
+            context.DrawRectangle(PodHeaderBrush, null, headerRect, 11, 11);
+
+            // Status dot + Nickname in header
+            var isDirect = node == net.LocalNode || node.IsConnectedLocally;
+            context.DrawEllipse(isDirect ? LocalDotBrush : RemoteDotBrush, null, new Point(podRect.X + 12, podRect.Y + PodHeaderHeight / 2.0 + 1), 3.5, 3.5);
+
+            var displayName = node == net.LocalNode ? $"{node.NickName} (You)" : (node.NickName ?? node.NodeID[..8]);
+            var nameFt = CreateText(displayName, 11.5, PodTitleBrush, FontWeight.SemiBold);
+            context.DrawText(nameFt, new Point(podRect.X + 20, podRect.Y + (PodHeaderHeight - nameFt.Height) / 2.0 + 1));
+
+            // 40x40 rounded avatar thumbnail
+            context.DrawRectangle(AvatarFallbackBg, null, avRect, 8, 8);
+            var avatar = GetNodeAvatar(core, node);
+            if (avatar != null)
+            {
+                var clipGeo = new RectangleGeometry(avRect, 8, 8);
+                using (context.PushGeometryClip(clipGeo))
+                {
+                    context.DrawImage(avatar, avRect);
+                }
+            }
+            context.DrawRectangle(null, isSelected ? AvatarSelectedPen : AvatarBorderPen, avRect, 8, 8);
+
+            // Compact file count / E2E status caption under avatar
+            var subText = node.Files > 0
+                ? $"{node.Files} file{(node.Files == 1 ? "" : "s")}"
+                : (node.FinishedKeyExchange ? "E2E ready" : ShortId(node.NodeID));
+            var subFt = CreateText(subText, 10, PodSubBrush, FontWeight.Normal);
+            context.DrawText(subFt, new Point(podRect.Center.X - subFt.Width / 2.0, avRect.Bottom + 3));
+
+            // Classic hover tooltip pill
+            if (hoverNode == node)
+            {
+                var tipFt = CreateText($"{displayName} ({ShortId(node.NodeID)})", 11, Brushes.White, FontWeight.Medium);
+                var tipRect = new Rect(
+                    podRect.Center.X - tipFt.Width / 2.0 - 8,
+                    podRect.Y - tipFt.Height - 10,
+                    tipFt.Width + 16,
+                    tipFt.Height + 6);
+                context.DrawRectangle(NoticeBgBrush, NoticeBorderPen, tipRect, 8, 8);
+                context.DrawText(tipFt, new Point(tipRect.X + 8, tipRect.Y + 3));
+            }
+        }
+    }
+
+    private static Point DrawBezierConnection(DrawingContext context, Rect a, Rect b, IPen pen)
+    {
+        var cA = a.Center;
+        var cB = b.Center;
+        var dx = cB.X - cA.X;
+        var dy = cB.Y - cA.Y;
+
+        Point start, end, cp1, cp2;
+        if (Math.Abs(dy) > Math.Abs(dx))
+        {
+            if (dy >= 0)
+            {
+                start = new Point(cA.X, a.Bottom);
+                end = new Point(cB.X, b.Top);
+            }
+            else
+            {
+                start = new Point(cA.X, a.Top);
+                end = new Point(cB.X, b.Bottom);
+            }
+            var midY = (start.Y + end.Y) / 2.0;
+            cp1 = new Point(start.X, midY);
+            cp2 = new Point(end.X, midY);
+        }
+        else
+        {
+            if (dx >= 0)
+            {
+                start = new Point(a.Right, cA.Y);
+                end = new Point(b.Left, cB.Y);
+            }
+            else
+            {
+                start = new Point(a.Left, cA.Y);
+                end = new Point(b.Right, cB.Y);
+            }
+            var midX = (start.X + end.X) / 2.0;
+            cp1 = new Point(midX, start.Y);
+            cp2 = new Point(midX, end.Y);
+        }
+
+        var geo = new StreamGeometry();
+        using (var ctx = geo.Open())
+        {
+            ctx.BeginFigure(start, false);
+            ctx.CubicBezierTo(cp1, cp2, end);
+            ctx.EndFigure(false);
+        }
+        context.DrawGeometry(null, pen, geo);
+
+        // Cubic Bezier midpoint at t = 0.5
+        var mx = 0.125 * start.X + 0.375 * cp1.X + 0.375 * cp2.X + 0.125 * end.X;
+        var my = 0.125 * start.Y + 0.375 * cp1.Y + 0.375 * cp2.Y + 0.125 * end.Y;
+        return new Point(mx, my);
+    }
+
+    private double DrawNoticeBanner(DrawingContext context, string message, double topY)
+    {
+        var ft = CreateText(message, 12.5, Brushes.White, FontWeight.Normal);
+        var iconSpace = noticeIconBitmap != null ? 32 : 0;
+        var rect = new Rect(20, topY, Math.Min(Bounds.Width - 40, ft.Width + iconSpace + 28), ft.Height + 20);
+        context.DrawRectangle(NoticeBgBrush, NoticeBorderPen, rect, 10, 10);
+        if (noticeIconBitmap != null)
+        {
+            context.DrawImage(noticeIconBitmap, new Rect(rect.X + 12, rect.Y + (rect.Height - 24) / 2.0, 24, 24));
+        }
+        context.DrawText(ft, new Point(rect.X + 14 + iconSpace, rect.Y + 10));
+        return rect.Height + 10;
+    }
+
+    private void DrawZoomHud(DrawingContext context, Rect bounds)
+    {
+        var text = $"{(int)Math.Round(zoom * 100)}%";
+        var ft = CreateText(text, 11, LatencyTextBrush, FontWeight.Medium);
+        var iconW = zoomIconBitmap != null ? 18 : 0;
+        var rect = new Rect(12, bounds.Height - 32, ft.Width + iconW + 18, 22);
+        context.DrawRectangle(LatencyBgBrush, null, rect, 6, 6);
+        if (zoomIconBitmap != null)
+        {
+            context.DrawImage(zoomIconBitmap, new Rect(rect.X + 6, rect.Y + 3, 16, 16));
+        }
+        context.DrawText(ft, new Point(rect.X + 8 + iconW, rect.Y + (rect.Height - ft.Height) / 2.0));
     }
 
     protected override void OnPointerPressed(PointerPressedEventArgs e)
@@ -494,20 +614,31 @@ public class ZoomableNetworkMapControl : Control
         base.OnPointerPressed(e);
         var pos = e.GetPosition(this);
         lastPointerPos = pos;
+        var worldPos = ScreenToWorld(pos);
 
-        var hit = HitTestNode(pos);
-        if (hit != null) {
-            SelectedNode = hit.Node;
-            NodeSelected?.Invoke(hit.Node);
+        var hit = HitTestNode(worldPos);
+        if (hit != null)
+        {
+            SelectedNode = hit.Value.Node;
+            NodeSelected?.Invoke(hit.Value.Node);
+            draggingNodeKey = hit.Value.Key;
+            e.Pointer.Capture(this);
 
-            if (e.ClickCount >= 2) {
-                NodeDoubleClicked?.Invoke(hit.Node);
-            } else {
-                draggedNode = hit;
+            if (e.ClickCount >= 2)
+            {
+                draggingNodeKey = null;
+                NodeDoubleClicked?.Invoke(hit.Value.Node);
             }
-        } else {
-            isPanning = true;
         }
+        else
+        {
+            SelectedNode = null;
+            NodeSelected?.Invoke(null);
+            isPanning = true;
+            e.Pointer.Capture(this);
+        }
+
+        InvalidateVisual();
     }
 
     protected override void OnPointerMoved(PointerEventArgs e)
@@ -517,39 +648,86 @@ public class ZoomableNetworkMapControl : Control
         var delta = pos - lastPointerPos;
         lastPointerPos = pos;
 
-        if (draggedNode != null) {
-            draggedNode.Position = new Point(
-                draggedNode.Position.X + delta.X / zoom,
-                draggedNode.Position.Y + delta.Y / zoom);
+        if (draggingNodeKey != null && nodePositions.TryGetValue(draggingNodeKey, out var current))
+        {
+            nodePositions[draggingNodeKey] = new Point(current.X + delta.X / zoom, current.Y + delta.Y / zoom);
             InvalidateVisual();
-        } else if (isPanning) {
-            panOffset = new Point(panOffset.X + delta.X, panOffset.Y + delta.Y);
+            return;
+        }
+
+        if (isPanning)
+        {
+            pan = new Vector(pan.X + delta.X, pan.Y + delta.Y);
             InvalidateVisual();
-        } else {
-            var hit = HitTestNode(pos)?.Node;
-            if (hit != hoveredNode) {
-                hoveredNode = hit;
-                InvalidateVisual();
-            }
+            return;
+        }
+
+        var hit = HitTestNode(ScreenToWorld(pos));
+        var newHover = hit?.Node;
+        if (!ReferenceEquals(hoverNode, newHover))
+        {
+            hoverNode = newHover;
+            InvalidateVisual();
         }
     }
 
     protected override void OnPointerReleased(PointerReleasedEventArgs e)
     {
         base.OnPointerReleased(e);
-        draggedNode = null;
         isPanning = false;
+        draggingNodeKey = null;
+        e.Pointer.Capture(null);
     }
 
     protected override void OnPointerWheelChanged(PointerWheelEventArgs e)
     {
         base.OnPointerWheelChanged(e);
-        var pos = e.GetPosition(this);
-        var oldWorld = ScreenToWorld(pos);
-        var factor = e.Delta.Y > 0 ? 1.12 : 0.89;
-        zoom = Math.Clamp(zoom * factor, 0.35, 3.0);
-        panOffset = new Point(pos.X - oldWorld.X * zoom, pos.Y - oldWorld.Y * zoom);
+        var factor = e.Delta.Y > 0 ? 1.12 : 1.0 / 1.12;
+        var nextZoom = Math.Clamp(zoom * factor, 0.35, 2.5);
+        var pointer = e.GetPosition(this);
+        var worldBefore = ScreenToWorld(pointer);
+        zoom = nextZoom;
+        pan = new Vector(pointer.X - worldBefore.X * zoom, pointer.Y - worldBefore.Y * zoom);
         InvalidateVisual();
-        e.Handled = true;
+    }
+
+    private Point ScreenToWorld(Point screen) => new((screen.X - pan.X) / zoom, (screen.Y - pan.Y) / zoom);
+
+    private (string Key, Node Node)? HitTestNode(Point worldPoint)
+    {
+        var core = MeshCore;
+        if (core == null)
+        {
+            return null;
+        }
+
+        foreach (var net in core.Networks)
+        {
+            foreach (var node in net.Nodes.Values)
+            {
+                var key = MakeNodeKey(net, node);
+                if (podRects.TryGetValue(key, out var rect) && rect.Contains(worldPoint))
+                {
+                    return (key, node);
+                }
+            }
+        }
+
+        return null;
+    }
+
+    private static string MakeNodeKey(Network net, Node node) => $"{net.NetworkID}:{node.NodeID}";
+
+    private static string ShortId(string id) => id.Length <= 8 ? id : id[..8] + "…";
+
+    private static FormattedText CreateText(string text, double size, IBrush brush, FontWeight weight)
+    {
+        return new FormattedText(
+            text,
+            CultureInfo.CurrentCulture,
+            FlowDirection.LeftToRight,
+            new Typeface(FontFamily.Default, FontStyle.Normal, weight),
+            size,
+            brush);
     }
 }

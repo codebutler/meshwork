@@ -19,6 +19,14 @@ public partial class MainView : UserControl
         };
     }
 
+    private void OnQuitMenuClick(object? sender, RoutedEventArgs e)
+    {
+        if (TopLevel.GetTopLevel(this) is Window win)
+        {
+            win.Close();
+        }
+    }
+
     private async void OnCopyInviteClick(object? sender, RoutedEventArgs e)
     {
         if (DataContext is not MainViewModel vm)
@@ -34,14 +42,27 @@ public partial class MainView : UserControl
         }
     }
 
-    private void OnAutoArrangeClick(object? sender, RoutedEventArgs e)
+    private void OnZoomInClick(object? sender, RoutedEventArgs e) => NetworkMap.ZoomIn();
+    private void OnZoomOutClick(object? sender, RoutedEventArgs e) => NetworkMap.ZoomOut();
+    private void OnAutoArrangeClick(object? sender, RoutedEventArgs e) => NetworkMap.AutoArrange();
+    private void OnResetMapViewClick(object? sender, RoutedEventArgs e) => NetworkMap.ResetView();
+
+    private void OnToolbarSearchKeyDown(object? sender, KeyEventArgs e)
     {
-        NetworkMap.AutoArrange();
+        if (e.Key == Key.Enter && DataContext is MainViewModel vm)
+        {
+            vm.RunToolbarSearchCommand.Execute(null);
+            e.Handled = true;
+        }
     }
 
-    private void OnResetMapViewClick(object? sender, RoutedEventArgs e)
+    private void OnSearchInputKeyDown(object? sender, KeyEventArgs e)
     {
-        NetworkMap.ResetView();
+        if (e.Key == Key.Enter && DataContext is MainViewModel vm)
+        {
+            vm.RunSearchCommand.Execute(null);
+            e.Handled = true;
+        }
     }
 
     private void OnChatInputKeyDown(object? sender, KeyEventArgs e)
@@ -50,6 +71,30 @@ public partial class MainView : UserControl
         {
             vm.SendChatOrDmCommand.Execute(null);
             e.Handled = true;
+        }
+    }
+
+    private void OnUsersListDoubleTapped(object? sender, TappedEventArgs e)
+    {
+        if (DataContext is MainViewModel vm)
+        {
+            vm.OpenDirectMessageCommand.Execute(null);
+        }
+    }
+
+    private void OnChatRoomListDoubleTapped(object? sender, TappedEventArgs e)
+    {
+        if (DataContext is MainViewModel vm)
+        {
+            vm.JoinSelectedListedRoomCommand.Execute(null);
+        }
+    }
+
+    private void OnSearchGridDoubleTapped(object? sender, TappedEventArgs e)
+    {
+        if (DataContext is MainViewModel vm)
+        {
+            vm.DownloadSelectedSearchResultCommand.Execute(null);
         }
     }
 
