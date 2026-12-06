@@ -8,15 +8,14 @@
 //
 
 using System;
-using System.Security.Cryptography;
 using System.Text;
 using Meshwork.Backend.Core.Protocol;
+using Meshwork.Common.Serialization;
 
 namespace Meshwork.Backend.Core
 {
 	public class Memo
 	{
-		//public ArrayList FileLinks = new ArrayList();
 		bool unread = true;
 		byte[] signature;
 		Node node;
@@ -26,11 +25,18 @@ namespace Meshwork.Backend.Core
 		Network network;
 		DateTime createdOn;
 
-		public Memo (Network network, MemoInfo memoInfo) 
+		public Memo (Network network, MemoInfo memoInfo)
 		{
 			this.network = network;
 			id = memoInfo.ID;
-			node = network.Nodes[memoInfo.FromNodeID];
+			if (!string.IsNullOrEmpty(memoInfo.FromNodeID) && CryptoIdentity.IsValidNodeId(memoInfo.FromNodeID)) {
+				var normalizedId = memoInfo.FromNodeID.ToUpperInvariant();
+				if (network.TryGetNode(normalizedId, out var existing)) {
+					node = existing;
+				} else {
+					node = new Node(network, normalizedId);
+				}
+			}
 			createdOn = memoInfo.CreatedOn;
 			signature = memoInfo.Signature;
 			subject = memoInfo.Subject;
@@ -40,17 +46,13 @@ namespace Meshwork.Backend.Core
 		public Memo (Network network)
 		{
 			this.network = network;
-			node = network.Nodes[Network.Core.MyNodeID];
-			createdOn = DateTime.Now;
+			node = network.LocalNode;
+			createdOn = DateTime.UtcNow;
 		}
 
 		public string Subject {
-			get {
-				return subject;
-			}
-			set {
-				subject = value;
-			}
+			get => subject;
+			set => subject = value;
 		}
 
 		public string Text {
@@ -64,75 +66,58 @@ namespace Meshwork.Backend.Core
 			}
 		}
 
-		public DateTime CreatedOn {
-			get {
-				return createdOn;
-			}
+		internal void UpdateFromVerified(Memo incoming)
+		{
+			subject = incoming.subject;
+			text = incoming.text;
+			signature = incoming.signature != null ? (byte[])incoming.signature.Clone() : null;
+			createdOn = incoming.createdOn;
+			unread = true;
 		}
 
-		public Node Node {
-			get {
-				return node;
-			}
-		}
+		public DateTime CreatedOn => createdOn;
 
-		public string ID {
-			get {
-				return id;
-			}
-		}
+		public Node Node => node;
 
-		public byte[] Signature {
-			get {
-				return signature;
-			}
-		}
+		public string ID => id;
 
-		public bool Unread {
-			get {
-				return unread;
-			}
-		}
+		public byte[] Signature => signature;
 
-		public Network Network {
-			get {
-				return network;
-			}
-		}
+		public bool Unread => unread;
+
+		public Network Network => network;
 
 		public void Sign ()
 		{
 			if (id == null) {
 				id = Guid.NewGuid().ToString();
 			}
-			var buf = Encoding.UTF8.GetBytes (CreateSignString());
-			signature = Network.Core.CryptoProvider.SignData (buf, new SHA1CryptoServiceProvider());
+			var buf = Encoding.UTF8.GetBytes(CreateSignString());
+			signature = Network.Core.Identity.Sign(buf);
 		}
 
 		public bool Verify ()
 		{
-			var remoteNode = network.TrustedNodes[node.NodeID];
-			var buf = Encoding.UTF8.GetBytes (CreateSignString());
-			return remoteNode.CreateCrypto().VerifyData (buf, new SHA1CryptoServiceProvider(), signature);
+			if (node == null || signature == null || string.IsNullOrEmpty(id)) {
+				return false;
+			}
+			var buf = Encoding.UTF8.GetBytes(CreateSignString());
+			if (network.TryGetTrustedNode(node.NodeID, out var trustedNode)) {
+				return trustedNode.VerifySignature(buf, signature);
+			}
+			return CryptoIdentity.Verify(node.NodeID, buf, signature);
 		}
 
-		//XXX: Ewwww
 		private string CreateSignString()
 		{
-			var tmpsig = signature;
-			signature = null;
-			var returnMe = node.NodeID + id + Subject + createdOn + Text;
-			signature = tmpsig;
-			return returnMe;
+			// Read backing fields directly so Verify() does not mutate Unread, and serialize canonically to prevent delimiter ambiguity
+			return Json.Serialize(new object[] {
+				node.NodeID,
+				id ?? string.Empty,
+				subject ?? string.Empty,
+				createdOn.ToUniversalTime().ToString("O"),
+				text ?? string.Empty
+			});
 		}
 	}
-
-	/*
-	public class FileLink
-	{
-		public string FileName;
-		public long FileSize;
-		public string FilePath;
-	}
-	*/
 }

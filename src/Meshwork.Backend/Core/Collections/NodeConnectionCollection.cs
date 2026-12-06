@@ -29,12 +29,6 @@ namespace Meshwork.Backend.Core.Collections
 			if (c is RemoteNodeConnection && c.NodeRemote == null) {
 				throw new Exception("Trying to add a connection with no NodeRemote object!!");
 			}
-			if (c is RemoteNodeConnection && (!network.Nodes.ContainsKey(c.NodeRemote.NodeID))) {
-				throw new Exception("Trying to add a connection with a NodeRemote thats not in network collection!! ('" + c.NodeRemote.NodeID + "')");
-			}
-			if (!network.Nodes.ContainsKey(c.NodeLocal.NodeID)) {
-				throw new Exception("Trying to add a connection with a NodeLocal thats not in network collection!!");
-			}
 			base.Add(c);
 		}
 	}

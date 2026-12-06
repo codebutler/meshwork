@@ -82,18 +82,21 @@ namespace Meshwork.Backend.Feature.FileBrowsing.Filesystem
 			
 		public override IFile[] Files {
 			get {
+				if (fileSystem.IsSqliteDisabled) return Array.Empty<IFile>();
 				return LocalFile.ListByParentId(fileSystem, id);
 			}
 		}		
 		
 		public override IDirectory[] Directories {
 			get {
+				if (fileSystem.IsSqliteDisabled) return Array.Empty<IDirectory>();
 				return ListByParentId(fileSystem, id);
 			}
 		}
 		
 		public override int FileCount {
 			get {
+				if (fileSystem.IsSqliteDisabled) return 0;
 				if (fileCount == -1) {
 					fileCount = (int)LocalFile.CountByParentId(fileSystem, id);
 				}
@@ -103,6 +106,7 @@ namespace Meshwork.Backend.Feature.FileBrowsing.Filesystem
 
 		public override int DirectoryCount {
 			get {
+				if (fileSystem.IsSqliteDisabled) return 0;
 				if (directoryCount == -1) {
 					directoryCount = (int)CountByParentId(fileSystem, id);
 				}
@@ -241,6 +245,9 @@ namespace Meshwork.Backend.Feature.FileBrowsing.Filesystem
 
 		internal static long CountByParentId (FileSystemProvider fileSystem, int? parent_id)
 		{
+			if (fileSystem.IsSqliteDisabled) {
+				return 0;
+			}
 			return fileSystem.UseConnection(delegate (IDbConnection connection) {
 				var command = connection.CreateCommand();
 				string query = null;
@@ -257,6 +264,9 @@ namespace Meshwork.Backend.Feature.FileBrowsing.Filesystem
 
 		internal static LocalDirectory[] ListByParentId (FileSystemProvider fileSystem, int? parent_id)
 		{
+			if (fileSystem.IsSqliteDisabled) {
+				return Array.Empty<LocalDirectory>();
+			}
 			return fileSystem.UseConnection(delegate (IDbConnection connection) {
 				var command = connection.CreateCommand();
 				string query = null;

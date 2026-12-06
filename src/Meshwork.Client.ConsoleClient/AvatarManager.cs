@@ -51,12 +51,9 @@ namespace Meshwork.Client.Console
 			var file = new FileInfo(fileName);
 
 			if (file.Exists) {
-				var buffer = new byte[file.Length];
-				using (var stream = new FileStream(file.FullName, FileMode.Open)) {
-					stream.Read(buffer, 0, (int)file.Length);
-				}
-				
-				this.avatarSize = (int)file.Length;
+				var buffer = File.ReadAllBytes(file.FullName);
+
+				this.avatarSize = buffer.Length;
 				avatars[core.MyNodeID] = buffer;
 
 				foreach (var network in core.Networks) {
@@ -71,12 +68,12 @@ namespace Meshwork.Client.Console
 
 		public byte[] GetAvatarBytes (string nodeId)
 		{
-			return avatars[nodeId];
+			return nodeId != null && avatars.TryGetValue(nodeId, out var bytes) ? bytes : null;
 		}
 		
 		public byte[] GetSmallAvatarBytes (string nodeId)
 		{
-			throw new NotImplementedException();
+			return GetAvatarBytes(nodeId);
 		}
 	}
 }

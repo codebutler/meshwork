@@ -1,0 +1,14 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:views="using:Meshwork.Client.Avalonia.Views"
+        xmlns:vm="using:Meshwork.Client.Avalonia.ViewModels"
+        x:Class="Meshwork.Client.Avalonia.Views.MainWindow"
+        x:DataType="vm:MainViewModel"
+        Title="Meshwork 3.0 (Protocol Version: 300)"
+        Width="1120"
+        Height="720"
+        MinWidth="820"
+        MinHeight="520"
+        Background="#ECECEC">
+    <views:MainView x:Name="RootView" />
+</Window>

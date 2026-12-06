@@ -34,7 +34,8 @@ namespace Meshwork.Backend.Core
 {
 	public static class LoggingService
 	{
-		static List<ILogger> loggers = new List<ILogger> ();
+		static readonly List<ILogger> loggers = new List<ILogger> ();
+		static readonly object loggersLock = new object ();
 		
 		static LoggingService ()
 		{
@@ -70,10 +71,16 @@ namespace Meshwork.Backend.Core
 		
 #region the core service
 		
+		static ILogger[] GetLoggerSnapshot ()
+		{
+			lock (loggersLock)
+				return loggers.ToArray ();
+		}
+
 		public static bool IsLevelEnabled (LogLevel level)
 		{
 			var l = (EnabledLoggingLevel) level;
-			foreach (var logger in loggers)
+			foreach (var logger in GetLoggerSnapshot ())
 				if ((logger.EnabledLevel & l) == l)
 					return true;
 			return false;
@@ -82,7 +89,7 @@ namespace Meshwork.Backend.Core
 		public static void Log (LogLevel level, string message)
 		{
 			var l = (EnabledLoggingLevel) level;
-			foreach (var logger in loggers)
+			foreach (var logger in GetLoggerSnapshot ())
 				if ((logger.EnabledLevel & l) == l)
 					logger.Log (level, message);
 		}
@@ -93,25 +100,31 @@ namespace Meshwork.Backend.Core
 		
 		public static ILogger GetLogger (string name)
 		{
-			foreach (var logger in loggers)
-				if (logger.Name == name)
-					return logger;
-			return null;
+			lock (loggersLock) {
+				foreach (var logger in loggers)
+					if (logger.Name == name)
+						return logger;
+				return null;
+			}
 		}
 		
 		public static void AddLogger (ILogger logger)
 		{
-			if (GetLogger (logger.Name) != null)
-				throw new Exception ("There is already a logger with the name '" + logger.Name + "'");
-			loggers.Add (logger);
+			lock (loggersLock) {
+				if (GetLogger (logger.Name) != null)
+					throw new Exception ("There is already a logger with the name '" + logger.Name + "'");
+				loggers.Add (logger);
+			}
 		}
 		
 		public static void RemoveLogger (string name)
 		{
-			var logger = GetLogger (name);
-			if (logger == null)
-				throw new Exception ("There is no logger registered with the name '" + name + "'");
-			loggers.Remove (logger);
+			lock (loggersLock) {
+				var logger = GetLogger (name);
+				if (logger == null)
+					throw new Exception ("There is no logger registered with the name '" + name + "'");
+				loggers.Remove (logger);
+			}
 		}
 		
 #endregion

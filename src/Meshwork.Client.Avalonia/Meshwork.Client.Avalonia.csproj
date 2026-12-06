@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
+    <RootNamespace>Meshwork.Client.Avalonia</RootNamespace>
+    <AssemblyName>Meshwork.Client.Avalonia</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Avalonia" Version="12.2.1" />
+    <PackageReference Include="Avalonia.Controls.DataGrid" Version="12.1.2" />
+    <PackageReference Include="Avalonia.Fonts.Inter" Version="12.2.1" />
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="12.2.1" />
+    <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Meshwork.Backend\Meshwork.Backend.csproj" />
+    <ProjectReference Include="..\Meshwork.Common\Meshwork.Common.csproj" />
+    <ProjectReference Include="..\Meshwork.Platform\Meshwork.Platform.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <AvaloniaResource Include="..\..\resources\images\*.png" Link="Assets\%(Filename)%(Extension)" />
+    <AvaloniaResource Include="..\..\resources\images\stock_icons\*.png" Link="Assets\stock_icons\%(Filename)%(Extension)" />
+  </ItemGroup>
+</Project>

@@ -37,8 +37,9 @@ namespace Meshwork.Backend.Feature.FileBrowsing.Filesystem
 			Reload(row);
 		}
 
-		private LocalFile (int id, int parentId, string name, string localPath, long length, string fullPath)
+		private LocalFile (FileSystemProvider fileSystem, int id, int parentId, string name, string localPath, long length, string fullPath)
 		{
+			this.fileSystem = fileSystem;
 			Id = id;
 			ParentId = parentId;
 			fileName = name;
@@ -135,6 +136,9 @@ namespace Meshwork.Backend.Feature.FileBrowsing.Filesystem
 
 		internal static long CountByParentId (FileSystemProvider fs, int? parentId)
 		{
+			if (fs.IsSqliteDisabled) {
+				return 0;
+			}
 			return fs.UseConnection(delegate(IDbConnection connection) {
 				var command = connection.CreateCommand();
 				string query = null;
@@ -151,6 +155,9 @@ namespace Meshwork.Backend.Feature.FileBrowsing.Filesystem
 
 		internal static LocalFile[] ListByParentId (FileSystemProvider fs, int? parentId)
 		{
+			if (fs.IsSqliteDisabled) {
+				return Array.Empty<LocalFile>();
+			}
 			return fs.UseConnection(delegate(IDbConnection connection) {
 				var command = connection.CreateCommand();
 				string query = null;
@@ -272,11 +279,14 @@ namespace Meshwork.Backend.Feature.FileBrowsing.Filesystem
 			    lastId = Convert.ToInt32(fs.ExecuteScalar(cmd));
 			}, true);
 
-			return new LocalFile(lastId, parentDirectory.Id, name, localpath, length, fullPath);
+			return new LocalFile(fs, lastId, parentDirectory.Id, name, localpath, length, fullPath);
 		}
 
 		internal static LocalFile ById (FileSystemProvider fs, int id)
 		{
+			if (fs.IsSqliteDisabled) {
+				return null;
+			}
 			return fs.UseConnection(connection => {
 			    var cmd = connection.CreateCommand();
 			    cmd.CommandText = "SELECT * FROM directoryitems WHERE id=@id AND type = 'F' LIMIT 1";

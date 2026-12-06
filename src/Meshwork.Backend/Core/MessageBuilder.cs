@@ -84,23 +84,34 @@ namespace Meshwork.Backend.Core
 		{
 			var p = new Message(network, MessageType.Auth);
 			p.To = messageTo.NodeId;
-			var c = new AuthInfo();
-			c.ProtocolVersion = Core.ProtocolVersion;
-			c.NetworkName = network.NetworkName;
-			c.NickName = network.LocalNode.NickName;
+			var localConn = connection as LocalNodeConnection;
+			var challenge = System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
+			if (localConn != null) {
+				localConn.ExpectedAuthChallenge = challenge;
+			}
+			var c = new AuthInfo {
+				ProtocolVersion = Core.ProtocolVersion,
+				NetworkName = network.NetworkName,
+				NickName = network.LocalNode.NickName,
+				TransportTranscriptHash = localConn?.TransportTranscriptHash,
+				ChallengeNonce = challenge
+			};
 			p.Content = c;
 			return p;
 		}
 
-		public Message CreateAuthReplyMessage(INodeConnection connection, TrustedNodeInfo messageTo)
+		public Message CreateAuthReplyMessage(INodeConnection connection, TrustedNodeInfo messageTo, byte[] echoedChallenge = null)
 		{
 			var p = new Message(network, MessageType.AuthReply);
 			p.To = messageTo.NodeId;
-			var c = new AuthInfo();
-			c.ProtocolVersion = Core.ProtocolVersion;
-			c.NetworkName = network.NetworkName;
-			c.NickName = network.LocalNode.NickName;
-			c.NetworkName = network.NetworkName;
+			var localConn = connection as LocalNodeConnection;
+			var c = new AuthInfo {
+				ProtocolVersion = Core.ProtocolVersion,
+				NetworkName = network.NetworkName,
+				NickName = network.LocalNode.NickName,
+				TransportTranscriptHash = localConn?.TransportTranscriptHash,
+				EchoedChallengeNonce = echoedChallenge
+			};
 			p.Content = c;
 			return p;
 		}
@@ -235,7 +246,7 @@ namespace Meshwork.Backend.Core
 
 		    m.Content = new KeyInfo
 		    {
-		        Key = network.Core.CryptoProvider.ToXmlString(false),
+		        Key = network.Core.MyNodeID,
 		        Info = network.Core.Settings.NickName
 		    };
 
@@ -246,7 +257,7 @@ namespace Meshwork.Backend.Core
 		{
 			var p = new Message(network, MessageType.MyInfo);
 			p.To = MessageTo.NodeID;
-			var t = network.TrustedNodes[MessageTo.NodeID];
+			network.TrustedNodes.TryGetValue(MessageTo.NodeID, out var t);
 
 			var nodeInfo = new NodeInfo();
 			
@@ -255,16 +266,17 @@ namespace Meshwork.Backend.Core
 			
 			nodeInfo.AvatarSize = network.LocalNode.AvatarSize;
 				
-			if (MessageTo.IsConnectedLocally || t.AllowNetworkInfo) {
+			if (MessageTo.IsConnectedLocally || (t?.AllowNetworkInfo ?? false)) {
 				nodeInfo.DestinationInfos = network.Core.DestinationManager.DestinationInfos;
 			}
-			if (t.AllowProfile) {
+			if (t?.AllowProfile ?? false) {
 				nodeInfo.RealName = network.LocalNode.RealName;
 				nodeInfo.Email = network.LocalNode.Email;
 			}
 			nodeInfo.ClientName = network.LocalNode.ClientName;
 			nodeInfo.ClientVersion = network.LocalNode.ClientVersion;
-			if (t.AllowSharedFiles) {
+			nodeInfo.CanRelay = network.LocalNode.CanRelay;
+			if (t?.AllowSharedFiles ?? false) {
 				nodeInfo.Bytes = network.LocalNode.Bytes;
 				nodeInfo.Files = network.LocalNode.Files;
 			}
@@ -346,7 +358,11 @@ namespace Meshwork.Backend.Core
 		{			
 			var info = new SharedDirectoryInfo(directory);
 			
-			info.Files = directory.Files.Select(f => new SharedFileListing((LocalFile)f, false)).ToArray();
+			info.Files = directory.Files
+				.OfType<LocalFile>()
+				.Where(f => !string.IsNullOrEmpty(f.InfoHash))
+				.Select(f => new SharedFileListing(f, false))
+				.ToArray();
 			info.Directories = directory.Directories.Select(d => d.Name).ToArray();
 
 			var message = new Message (network, MessageType.RespondDirListing);
@@ -438,11 +454,26 @@ namespace Meshwork.Backend.Core
 
 		public Message CreateTransportDataMessage (Node to, string connectionId, byte[] data)
 		{
-			var msg = new Message (network, MessageType.TransportConnect);
+			var msg = new Message (network, MessageType.TransportData);
 			msg.To = to.NodeID;
 			msg.Content = new TransportDataInfo(connectionId, data);
 			return msg;
+		}
 
+		public Message CreateRequestFileChunkMessage (Node to, string fullPath, string transferId, int pieceIndex)
+		{
+			var msg = new Message(network, MessageType.RequestFileChunk);
+			msg.To = to.NodeID;
+			msg.Content = new RequestFileChunkInfo(transferId, fullPath, pieceIndex);
+			return msg;
+		}
+
+		public Message CreateFileChunkDataMessage (Node to, string transferId, int pieceIndex, byte[] data)
+		{
+			var msg = new Message(network, MessageType.FileChunkData);
+			msg.To = to.NodeID;
+			msg.Content = new FileChunkDataInfo(transferId, pieceIndex, data);
+			return msg;
 		}
 	}
 }

@@ -9,81 +9,75 @@
 
 using System;
 using System.Collections.Generic;
-using System.Security.Cryptography;
+using System.Text;
 using Meshwork.Backend.Core.Destination;
 using Meshwork.Backend.Feature.FileBrowsing.Filesystem;
 using Meshwork.Common.Serialization;
-using Org.Mentalis.Security.Cryptography;
+using Org.BouncyCastle.Crypto.Parameters;
 
 namespace Meshwork.Backend.Core
 {
 	public class Node
 	{
-		const int keySize = 32;
-		const int ivSize = 16;
-		byte[] keyBytes;
-		byte[] ivBytes;
+		private static readonly byte[] E2ELowToHighInfo = Encoding.UTF8.GetBytes("meshwork-e2e-v3-low-to-high");
+		private static readonly byte[] E2EHighToLowInfo = Encoding.UTF8.GetBytes("meshwork-e2e-v3-high-to-low");
+
+		private readonly object keyLock = new object();
+		private X25519PrivateKeyParameters ephemeralPrivateKey;
+		private byte[] sendSessionKeyBytes;
+		private byte[] recvSessionKeyBytes;
+		private ulong e2eSendCounter;
 
 		string nickName = string.Empty;
-	    bool verified;
-	    long sharedFiles;
+		bool verified;
+		long sharedFiles;
 		long sharedBytes;
-	    SymmetricAlgorithm alg;
 
-	    public Node (Network network, string nodeId)
+		public Node(Network network, string nodeId)
 		{
 			if (network == null) {
 				throw new ArgumentNullException(nameof(network));
 			}
 
-			if (nodeId.Length != 128) {
-				throw new ArgumentException("Invalid NodeID specified.");
+			if (!CryptoIdentity.IsValidNodeId(nodeId)) {
+				throw new ArgumentException("Invalid NodeID specified.", nameof(nodeId));
 			}
 
-			NodeID = nodeId;
+			NodeID = nodeId.ToUpperInvariant();
 			Network = network;
 
-			alg = new RijndaelManaged();
-			DiffieHellman = new DiffieHellmanManaged();
+			ephemeralPrivateKey = CryptoIdentity.GenerateEphemeralKeyPair();
 
-			if (nodeId != Network.Core.MyNodeID) {
+			if (NodeID != Network.Core.MyNodeID) {
 				Directory = new NodeDirectory(Network.Core, this);
 			}
 		}
 
-	    [Obsolete]
-	    public Dictionary<string, object> Properties { get; } = new Dictionary<string, object>();
+		[Obsolete]
+		public Dictionary<string, object> Properties { get; } = new Dictionary<string, object>();
 
-	    public string NickName {
-			get {
-				return nickName;
-			}
+		public string NickName {
+			get => nickName;
 			internal set {
-				if (value == null || value.Length == 0) {
-					throw new ArgumentException ("You must specify a nickname.");
+				if (string.IsNullOrEmpty(value)) {
+					throw new ArgumentException("You must specify a nickname.");
 				}
-
 				nickName = value;
 			}
 		}
 
-		internal DiffieHellmanManaged DiffieHellman { get; }
+		public long AvatarSize { get; set; } = 0;
 
-	    public long AvatarSize { get;
-	        // XXX: Make this internal
-	        set; } = 0;
+		public string Email { get; internal set; } = string.Empty;
 
-	    public string Email { get; internal set; } = string.Empty;
+		public string RealName { get; internal set; } = string.Empty;
 
-	    public string RealName { get; internal set; } = string.Empty;
-
-	    public long Files {
-			get
-			{
-			    if (NodeID == Network.Core.MyNodeID) {
+		public long Files {
+			get {
+				if (NodeID == Network.Core.MyNodeID) {
 					return Network.Core.FileSystem.YourTotalFiles;
 				}
-			    return sharedFiles;
+				return sharedFiles;
 			}
 			internal set {
 				if (NodeID == Network.Core.MyNodeID) {
@@ -94,12 +88,11 @@ namespace Meshwork.Backend.Core
 		}
 
 		public long Bytes {
-			get
-			{
-			    if (NodeID == Network.Core.MyNodeID) {
+			get {
+				if (NodeID == Network.Core.MyNodeID) {
 					return Network.Core.FileSystem.YourTotalBytes;
 				}
-			    return sharedBytes;
+				return sharedBytes;
 			}
 			internal set {
 				if (NodeID == Network.Core.MyNodeID) {
@@ -111,49 +104,48 @@ namespace Meshwork.Backend.Core
 
 		public NodeDirectory Directory { get; }
 
-	    public string ClientName { get; internal set; } = string.Empty;
+		public string ClientName { get; internal set; } = string.Empty;
 
-	    public string ClientVersion { get; internal set; } = string.Empty;
+		public string ClientVersion { get; internal set; } = string.Empty;
 
-	    public string OperatingSystem { get; internal set; } = string.Empty;
+		public string OperatingSystem { get; internal set; } = string.Empty;
 
-	    public bool RemotelyUntrusted { get; internal set; } = false;
+		public bool RemotelyUntrusted { get; internal set; } = false;
 
-	    public bool SentKeyExchange { get; internal set; }
+		/// <summary>
+		/// MeshCore-inspired node role: desktop/daemon peers relay multi-hop traffic (true),
+		/// while browser/leaf peers advertise false so Dijkstra avoids transiting through them unless no other path exists.
+		/// </summary>
+		public bool CanRelay { get; set; } = !System.OperatingSystem.IsBrowser();
 
-	    public bool RemoteHasKey { get; internal set; }
+		public bool SentKeyExchange { get; internal set; }
 
-	    public bool LocalHasKey { get; private set; }
+		public bool RemoteHasKey { get; internal set; }
 
-	    public bool Verified {
-			get
-			{
-			    if (Network.Core.IsLocalNode(this))
+		public bool LocalHasKey { get; private set; }
+
+		public bool Verified {
+			get {
+				if (Network.Core.IsLocalNode(this))
 					return true;
-			    return verified;
+				return verified;
 			}
-			internal set {
-				verified = value;
-			}
+			internal set => verified = value;
 		}
 
 		public string SessionKeyDataHash { get; internal set; } = string.Empty;
 
-	    public bool FinishedKeyExchange	{
-			get {
-				return (RemoteHasKey & LocalHasKey);
-			}
-		}
+		public bool FinishedKeyExchange => RemoteHasKey && LocalHasKey;
 
 		public string NodeID { get; }
 
-	    public TrustedNodeInfo GetTrustedNode ()
-	    {
-	        if (Network.TrustedNodes.ContainsKey(NodeID)) {
-				return Network.TrustedNodes[NodeID];
+		public TrustedNodeInfo GetTrustedNode()
+		{
+			if (Network.TrustedNodes.TryGetValue(NodeID, out var trustedNode)) {
+				return trustedNode;
 			}
-	        return null;
-	    }
+			return null;
+		}
 
 		public string GetAmountSharedString()
 		{
@@ -162,132 +154,145 @@ namespace Meshwork.Backend.Core
 
 		public override string ToString()
 		{
-		    if (NickName != "") {
-				return NickName;
-			}
-		    return NodeID;
+			return !string.IsNullOrEmpty(NickName) ? NickName : NodeID;
 		}
 
 		public Network Network { get; }
 
-	    public bool IsMe => (NodeID == Network.Core.MyNodeID);
+		public bool IsMe => NodeID == Network.Core.MyNodeID;
 
-	    public void CreateNewSessionKey()
+		public void CreateNewSessionKey()
 		{
-			if (FinishedKeyExchange == false) {
-
-				// The logic elsewhere is to call this method unless RemoteHasKey == true.
-				// That needs to be cleaned up, because this is pointless.
-				if (SentKeyExchange) {
-					//LogManager.Current.WriteToLog("CreateNewSessionKey() AGAIN for " + this.ToString() + "\n" + Environment.StackTrace);
+			byte[] keyExchange;
+			lock (keyLock) {
+				if (FinishedKeyExchange) {
+					LoggingService.LogWarning("Why are we trying to CreateNewSessionKey for {0} when FinishedKeyExchange=True?", ToString());
 					return;
 				}
-
-				try {
-					LoggingService.LogInfo("Creating secure communication channel to {0}...", ToString());
-
-					SentKeyExchange = true;
-
-					var keyExchange = DiffieHellman.CreateKeyExchange();
-					var m = Network.MessageBuilder.CreateNewSessionKeyMessage(this, keyExchange);
-					var c = new AckMethod();
-					c.args = new object[]{ this };
-					c.Method += Network.NewSessionKeyReady;
-					Network.AckMethods.Add(m.MessageID, c);
-					Network.SendRoutedMessage(m);
-				} catch (Exception ex) {
-					LoggingService.LogError("Failed to create key exchange! Hopefully we will retry...");
-					SentKeyExchange = false;
-					throw ex;
+				if (SentKeyExchange) {
+					return;
 				}
-			} else {
-				LoggingService.LogWarning("Why are we trying to CreateNewSessionKey for {0} when FinishedKeyExchange=True?", ToString());
+				SentKeyExchange = true;
+				ephemeralPrivateKey ??= CryptoIdentity.GenerateEphemeralKeyPair();
+				keyExchange = ephemeralPrivateKey.GeneratePublicKey().GetEncoded();
+			}
+
+			try {
+				LoggingService.LogInfo("Creating secure communication channel to {0}...", ToString());
+
+				var m = Network.MessageBuilder.CreateNewSessionKeyMessage(this, keyExchange);
+				var c = new AckMethod {
+					MessageID = m.MessageID,
+					ExpectedFromNodeId = NodeID,
+					args = new object[] { this }
+				};
+				c.Method += Network.NewSessionKeyReady;
+				Network.RegisterAckMethod(m.MessageID, c);
+				Network.SendRoutedMessage(m);
+			} catch (Exception) {
+				LoggingService.LogError("Failed to create key exchange! Hopefully we will retry...");
+				lock (keyLock) {
+					SentKeyExchange = false;
+				}
+				throw;
 			}
 		}
 
 		internal void DecryptKeyExchange(byte[] keyExchangeBytes)
 		{
+			if (keyExchangeBytes == null || keyExchangeBytes.Length != CryptoIdentity.KeyExchangePublicKeySize) {
+				throw new ArgumentException($"Invalid X25519 public key length ({keyExchangeBytes?.Length ?? 0}).", nameof(keyExchangeBytes));
+			}
 
-			keyExchangeBytes = DiffieHellman.DecryptKeyExchange(keyExchangeBytes);
+			lock (keyLock) {
+				ephemeralPrivateKey ??= CryptoIdentity.GenerateEphemeralKeyPair();
+				var sharedSecret = CryptoIdentity.ComputeX25519SharedSecret(ephemeralPrivateKey, keyExchangeBytes);
 
-			keyBytes = new byte[keySize];
-			ivBytes = new byte[ivSize];
+				var myId = Network.Core.MyNodeID;
+				var peerId = NodeID;
+				var iAmLower = string.CompareOrdinal(myId, peerId) <= 0;
+				var saltStr = iAmLower ? $"{myId}|{peerId}" : $"{peerId}|{myId}";
+				var salt = Encoding.UTF8.GetBytes(saltStr);
 
-			Array.Copy(keyExchangeBytes, 0, keyBytes, 0, keySize);
-			Array.Copy(keyExchangeBytes, keySize, ivBytes, 0, ivSize);
-			//deTransform = alg.CreateDecryptor(keyBytes, ivBytes);
-			//enTransform = alg.CreateEncryptor(keyBytes, ivBytes);
+				var lowToHigh = CryptoIdentity.DeriveKeyHkdf(sharedSecret, salt, E2ELowToHighInfo, CryptoIdentity.SymmetricKeySize);
+				var highToLow = CryptoIdentity.DeriveKeyHkdf(sharedSecret, salt, E2EHighToLowInfo, CryptoIdentity.SymmetricKeySize);
 
-			LocalHasKey = true;
+				sendSessionKeyBytes = iAmLower ? lowToHigh : highToLow;
+				recvSessionKeyBytes = iAmLower ? highToLow : lowToHigh;
+				e2eSendCounter = 0;
+				LocalHasKey = true;
+			}
 		}
 
-		public ICryptoTransform CreateDecryptor()
+		internal byte[] NextE2ENonce()
 		{
-			if (keyBytes == null | ivBytes == null)
-				throw new Exception("No key for " + ToString());
-			return alg.CreateDecryptor(keyBytes, ivBytes);
+			lock (keyLock) {
+				var counter = ++e2eSendCounter;
+				var nonce = new byte[CryptoIdentity.NonceSize];
+				// First 4 random bytes + 8-byte monotonic counter -> collision-free even across session restarts
+				var prefix = System.Security.Cryptography.RandomNumberGenerator.GetBytes(4);
+				Buffer.BlockCopy(prefix, 0, nonce, 0, 4);
+				System.Buffers.Binary.BinaryPrimitives.WriteUInt64LittleEndian(nonce.AsSpan(4, 8), counter);
+				return nonce;
+			}
 		}
 
-		public ICryptoTransform CreateEncryptor()
+		public byte[] EncryptSessionData(byte[] plaintext, byte[] nonce12, byte[] associatedData)
 		{
-			if (keyBytes == null | ivBytes == null)
-				throw new Exception("No key for " + ToString());
-			return alg.CreateEncryptor(keyBytes, ivBytes);
+			byte[] key;
+			lock (keyLock) {
+				key = sendSessionKeyBytes;
+			}
+			if (key == null) {
+				throw new InvalidOperationException("No E2E session key established for " + ToString());
+			}
+			return CryptoIdentity.EncryptChaChaPoly(key, nonce12, plaintext, associatedData);
+		}
+
+		public byte[] DecryptSessionData(byte[] ciphertextWithTag, byte[] nonce12, byte[] associatedData)
+		{
+			byte[] key;
+			lock (keyLock) {
+				key = recvSessionKeyBytes;
+			}
+			if (key == null) {
+				throw new InvalidOperationException("No E2E session key established for " + ToString());
+			}
+			return CryptoIdentity.DecryptChaChaPoly(key, nonce12, ciphertextWithTag, associatedData);
 		}
 
 		public void ClearSessionKey()
 		{
-			LocalHasKey = false;
-			RemoteHasKey = false;
-			SentKeyExchange = false;
-			keyBytes = null;
-			ivBytes = null;
+			lock (keyLock) {
+				LocalHasKey = false;
+				RemoteHasKey = false;
+				SentKeyExchange = false;
+				SessionKeyDataHash = string.Empty;
+				sendSessionKeyBytes = null;
+				recvSessionKeyBytes = null;
+				e2eSendCounter = 0;
+				ephemeralPrivateKey = CryptoIdentity.GenerateEphemeralKeyPair();
 
-			sharedBytes = 0;
-			sharedFiles = 0;
+				sharedBytes = 0;
+				sharedFiles = 0;
+			}
 		}
 
 		public bool IsConnectedLocally {
 			get {
 				foreach (var connection in Network.Connections) {
-					if (connection is LocalNodeConnection)
-					{
-					    if (connection.NodeLocal == Network.LocalNode & connection.NodeRemote == this)
+					if (connection is LocalNodeConnection) {
+						if (connection.NodeLocal == Network.LocalNode && connection.NodeRemote == this)
 							return true;
-					    if (connection.NodeRemote == Network.LocalNode & connection.NodeLocal == this)
-					        return true;
+						if (connection.NodeRemote == Network.LocalNode && connection.NodeLocal == this)
+							return true;
 					}
 				}
 				return false;
 			}
 		}
 
-
-	/*	public ulong SendPing()
-		{
-			if (timeOfLastPing == 0) {
-				ulong timestamp = FileFind.Utils.GetUnixTimestamp();
-				network.SendRoutedMessage(network.MessageBuilder.CreatePingMessage(this, timestamp));
-				timeOfLastPing = timestamp;
-				return timestamp;
-			} else {
-				throw new Exception("Already waiting for a pong");
-			}
-		}
-*/
-
-	/*	public void SendReady ()
-		{
-			//TODO: Fix this ready foo
-			//if (readySent == false) {
-				network.SendRoutedMessage(network.MessageBuilder.CreateReadyMessage(this));
-			//	readySent = true;
-			//} else {
-			//	throw new Exception ("`Ready' was already sent.");
-			//}
-		}*/
-
-		internal INodeConnection[] GetConnections ()
+		internal INodeConnection[] GetConnections()
 		{
 			var result = new List<INodeConnection>();
 			foreach (var connection in Network.Connections) {
@@ -303,39 +308,30 @@ namespace Meshwork.Backend.Core
 				if (IsMe) {
 					return Network.Core.DestinationManager.DestinationInfos;
 				}
-			    var tnode = GetTrustedNode();
-			    return tnode?.DestinationInfos;
+				return GetTrustedNode()?.DestinationInfos;
 			}
 		}
 
-	    [DontSerialize]
+		[DontSerialize]
 		public IDestination[] Destinations {
 			get {
 				if (IsMe) {
 					return Network.Core.DestinationManager.Destinations;
 				}
-			    var tnode = GetTrustedNode();
-			    return tnode?.GetDestinations(Network.Core);
+				return GetTrustedNode()?.GetDestinations(Network.Core);
 			}
 		}
 
-	    [DontSerialize]
-	    public IDestination FirstConnectableDestination {
+		[DontSerialize]
+		public IDestination FirstConnectableDestination {
 			get {
 				var destinations = ConnectableDestinations;
-				if (destinations.Length == 0) {
-					return null;
-				}
-			    return destinations[0];
+				return destinations.Length == 0 ? null : destinations[0];
 			}
 		}
 
 		/// <summary>Get a list of destinations that we can connect to.</summary>
 		[DontSerialize]
-		public IDestination[] ConnectableDestinations {
-			get {
-				return DestinationManager.GetConnectableDestinations(Destinations);
-			}
-		}
+		public IDestination[] ConnectableDestinations => DestinationManager.GetConnectableDestinations(Destinations);
 	}
 }

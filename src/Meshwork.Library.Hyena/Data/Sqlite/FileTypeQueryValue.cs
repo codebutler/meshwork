@@ -1,5 +1,5 @@
+using Meshwork.Library.Hyena;
 using Meshwork.Library.Hyena.Query;
-using Mono.Unix;
 
 namespace Meshwork.Library.Hyena.Data.Sqlite
 {

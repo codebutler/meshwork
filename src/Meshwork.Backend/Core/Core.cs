@@ -8,39 +8,34 @@
 //
 
 using System;
-using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
-using System.Security.Cryptography;
 using Meshwork.Backend.Core.Destination;
 using Meshwork.Backend.Core.Transport;
+using Meshwork.Backend.Core.Transport.WebRtc;
 using Meshwork.Backend.Feature.FileBrowsing.Filesystem;
 using Meshwork.Backend.Feature.FileIndexing;
 using Meshwork.Backend.Feature.FileSearch;
 using Meshwork.Backend.Feature.FileTransfer;
-using Meshwork.Backend.Feature.FileTransfer.BitTorrent;
 using Meshwork.Platform;
-using MonoTorrent.Client.Tracker;
 
 namespace Meshwork.Backend.Core
 {
-	public delegate void MessageInfoEventHandler (MessageInfo info);
-	
+	public delegate void MessageInfoEventHandler(MessageInfo info);
 	public delegate string PasswordPromptEventHandler();
-	
+
 	public class Core
 	{
 		private readonly List<Network> networks = new List<Network>();
-	    private readonly ShareWatcher shareWatcher;
+		private readonly ShareWatcher shareWatcher;
 		private readonly TransportManager transportManager;
-	    private readonly ArrayList transportListeners = new ArrayList ();
-	    private ISettings settings;
+		private readonly List<ITransportListener> transportListeners = new List<ITransportListener>();
+		private readonly KeyManager keyManager;
+		private ISettings settings;
 		private bool started;
-		private readonly RSACryptoServiceProvider rsaProvider;
-		private readonly string nodeID;
-	    private readonly List<PluginInfo> loadedPlugins = new List<PluginInfo>();
-	    private readonly List<FailedTransportListener> failedTransportListeners = new List<FailedTransportListener>();
+		private readonly List<PluginInfo> loadedPlugins = new List<PluginInfo>();
+		private readonly List<FailedTransportListener> failedTransportListeners = new List<FailedTransportListener>();
 
 		public event EventHandler Started;
 		public event EventHandler FinishedLoading;
@@ -49,26 +44,16 @@ namespace Meshwork.Backend.Core
 		public event NetworkEventHandler NetworkAdded;
 		public event NetworkEventHandler NetworkRemoved;
 		public event EventHandler PasswordPrompt;
-		
-		public static readonly int ProtocolVersion = 250;
 
-	    public Core(ISettings settings, IPlatform platform)
+		public static readonly int ProtocolVersion = 300;
+
+		public Core(ISettings settings, IPlatform platform, IWebRtcAdapter webRtcAdapter = null)
 		{
-			if (settings == null) {
-				throw new ArgumentNullException(nameof(settings));
-			}
-		    if (platform == null) {
-		        throw new ArgumentNullException(nameof(platform));
-		    }
+			Settings = settings ?? throw new ArgumentNullException(nameof(settings));
+			Platform = platform ?? throw new ArgumentNullException(nameof(platform));
 
-			Settings = settings;
-		    Platform = platform;
-
-		    KeyManager keyManager = new KeyManager(settings);
-
-			rsaProvider = new RSACryptoServiceProvider();			
-			rsaProvider.ImportParameters(keyManager.EncryptionParameters);
-			nodeID = Common.Utils.SHA512Str(rsaProvider.ToXmlString(false));
+			keyManager = new KeyManager(settings);
+			Identity = keyManager.Identity;
 
 			FileSystem = new FileSystemProvider(this);
 
@@ -76,41 +61,39 @@ namespace Meshwork.Backend.Core
 			ShareBuilder.FinishedIndexing += ShareBuilder_FinishedIndexing;
 
 			shareWatcher = new ShareWatcher(this);
-
 			ShareHasher = new ShareHasher();
 
 			transportManager = new TransportManager(this);
-
 			FileTransferManager = new FileTransferManager(this);
-
 			FileSearchManager = new FileSearchManager(this);
-
 			DestinationManager = new DestinationManager(this);
 
-			// XXX: Use reflection to load these:
 			DestinationManager.RegisterSource(new TCPIPv4DestinationSource(this));
 			DestinationManager.RegisterSource(new TCPIPv6DestinationSource(this));
 
-			TrackerFactory.Register("meshwork", typeof(MeshworkTracker));
+			WebRtcAdapter = webRtcAdapter ?? (OperatingSystem.IsBrowser() ? null : new SipSorceryWebRtcAdapter());
+			SignalingService = new TrysteroSignalingService(this);
+			LanDiscovery = new LanDiscoveryService(this);
 
-			ITransportListener tcpListener = new TcpTransportListener(this, Settings.TcpListenPort);
-			transportListeners.Add(tcpListener);
-			
-			if (FinishedLoading != null) {
-				FinishedLoading(null, EventArgs.Empty);
+			if (!OperatingSystem.IsBrowser() && Settings.TcpListenPort >= 0) {
+				TcpListener = new TcpTransportListener(this, Settings.TcpListenPort);
+				transportListeners.Add(TcpListener);
 			}
+
+			FinishedLoading?.Invoke(null, EventArgs.Empty);
 		}
 
-		public void Start () {
+		public void Start()
+		{
 			if (started) {
 				throw new InvalidOperationException("You already called Start()!");
 			}
-			
+
 			foreach (var networkInfo in settings.Networks) {
 				AddNetwork(networkInfo);
 			}
-			
-			foreach (ITransportListener listener in transportListeners) {
+
+			foreach (var listener in transportListeners) {
 				try {
 					listener.StartListening();
 				} catch (Exception ex) {
@@ -119,68 +102,54 @@ namespace Meshwork.Backend.Core
 				}
 			}
 
-			ShareHasher.Start();
-			RescanSharedDirectories();
-			
-			// XXX: This is blocking ! shareWatcher.Start();
+			if (!OperatingSystem.IsBrowser()) {
+				ShareHasher.Start();
+				RescanSharedDirectories();
+				shareWatcher.Start();
+			}
 
 			started = true;
-
-		    Started?.Invoke(null, EventArgs.Empty);
+			Started?.Invoke(null, EventArgs.Empty);
 		}
 
 		public FileSystemProvider FileSystem { get; }
-
-	    public MyDirectory MyDirectory => FileSystem.RootDirectory.MyDirectory;
-
-	    public string MyNodeID {
-			get {
-				if (nodeID == null) {
-					throw new InvalidOperationException();
-				}
-				return nodeID;
-			}
-		}
+		public MyDirectory MyDirectory => FileSystem.RootDirectory.MyDirectory;
+		public CryptoIdentity Identity { get; }
+		public KeyManager KeyManager => keyManager;
+		public string MyNodeID => Identity.NodeId;
 
 		public FileSearchManager FileSearchManager { get; }
+		public IAvatarManager AvatarManager { get; set; }
+		public DestinationManager DestinationManager { get; }
+		public IPlatform Platform { get; set; }
+		public ShareHasher ShareHasher { get; }
+		public ShareBuilder ShareBuilder { get; }
+		public TcpTransportListener TcpListener { get; }
+		public IWebRtcAdapter WebRtcAdapter { get; set; }
+		public TrysteroSignalingService SignalingService { get; }
+		public LanDiscoveryService LanDiscovery { get; }
 
-	    public IAvatarManager AvatarManager { get; set; }
+		public bool IsLocalNode(Node node) => node.NodeID == MyNodeID;
 
-	    public DestinationManager DestinationManager { get; }
-
-	    public IPlatform Platform { get; set; }
-
-	    internal RSACryptoServiceProvider CryptoProvider => rsaProvider;
-
-	    public ShareHasher ShareHasher { get; }
-
-	    public ShareBuilder ShareBuilder { get; }
-
-	    public bool IsLocalNode (Node node)
+		internal Node CreateLocalNode(Network network)
 		{
-			return (node.NodeID == MyNodeID);
-		}
+			var node = new Node(network, MyNodeID) {
+				NickName = string.IsNullOrWhiteSpace(Settings.NickName) ? "MeshworkUser" : Settings.NickName,
+				RealName = Settings.RealName ?? string.Empty,
+				Email = Settings.Email ?? string.Empty,
+				Verified = true
+			};
 
-		internal Node CreateLocalNode (Network network)
-		{
-		    var node = new Node(network, MyNodeID)
-		    {
-		        NickName = Settings.NickName,
-		        RealName = Settings.RealName,
-		        Email = Settings.Email,
-		        Verified = true
-		    };
-
-		    // XXX: This is a mess. Perhaps the client should register it's name and version with Core on Init.
-			var attrs = Assembly.GetEntryAssembly().GetCustomAttributes(typeof(AssemblyTitleAttribute), true);
-			if (attrs.Length > 0) {
+			var entryAssembly = Assembly.GetEntryAssembly();
+			var attrs = entryAssembly?.GetCustomAttributes(typeof(AssemblyTitleAttribute), true);
+			if (attrs != null && attrs.Length > 0) {
 				var attr = (AssemblyTitleAttribute)attrs[0];
-				var asmName = Assembly.GetEntryAssembly().GetName();
-				node.ClientName    = attr.Title;
-				node.ClientVersion = asmName.Version.ToString();
+				var asmName = entryAssembly.GetName();
+				node.ClientName = attr.Title;
+				node.ClientVersion = asmName.Version?.ToString() ?? "3.0.0";
 			} else {
-				node.ClientName = "Unknown";
-				node.ClientVersion = "Unknown";
+				node.ClientName = Settings.ClientName ?? "Meshwork";
+				node.ClientVersion = Settings.ClientVersion ?? "3.0.0";
 			}
 
 			node.OperatingSystem = Platform.VersionInfo;
@@ -189,34 +158,40 @@ namespace Meshwork.Backend.Core
 
 		public PluginInfo[] Plugins => loadedPlugins.ToArray();
 
-	    public void Stop ()
+		public void Stop()
 		{
 			ShareBuilder.Stop();
-
 			ShareHasher.Stop();
 			shareWatcher.Stop();
+			LanDiscovery.Stop();
+			SignalingService.Dispose();
 
-			foreach (ITransportListener listener in transportListeners) {
-				listener.StopListening ();
+			foreach (var network in Networks) {
+				network.Stop();
+			}
+
+			foreach (var listener in transportListeners) {
+				listener.StopListening();
 			}
 
 			foreach (var transport in TransportManager.Transports) {
 				transport.Disconnect();
 			}
+
+			FileSystem.CloseAllConnections();
 		}
 
-		public void LoadPlugin (string fileName)
+		public void LoadPlugin(string fileName)
 		{
 			try {
 				if (fileName == null) {
-					throw new ArgumentNullException (nameof(fileName));
+					throw new ArgumentNullException(nameof(fileName));
 				}
 
-				var info = new PluginInfo (fileName);
-
+				var info = new PluginInfo(fileName);
 				foreach (var cInfo in loadedPlugins) {
 					if (cInfo.Type == info.Type) {
-						throw new Exception ("Plugin already loaded.");
+						throw new Exception("Plugin already loaded.");
 					}
 				}
 
@@ -227,180 +202,156 @@ namespace Meshwork.Backend.Core
 			}
 		}
 
-		public void UnloadPlugin (PluginInfo info)
+		public void UnloadPlugin(PluginInfo info)
 		{
 			if (info == null) {
-				throw new ArgumentNullException (nameof(info));
+				throw new ArgumentNullException(nameof(info));
 			}
 
 			info.DestroyInstance();
-			loadedPlugins.Remove (info);
+			loadedPlugins.Remove(info);
 		}
 
-		private void ShareBuilder_FinishedIndexing (object sender, EventArgs args)
+		private void ShareBuilder_FinishedIndexing(object sender, EventArgs args)
 		{
 			try {
 				FileSystem.InvalidateCache();
-
-				foreach (var network in networks) {
+				foreach (var network in Networks) {
 					network.SendInfoToTrustedNodes();
 				}
-
 			} catch (Exception ex) {
 				LoggingService.LogError(ex);
 			}
 		}
 
-		private void AddNetwork (NetworkInfo networkInfo)
+		public Network AddNetwork(NetworkInfo networkInfo)
 		{
-			foreach (var thisNetwork in networks) {
-				if (thisNetwork.NetworkID == networkInfo.NetworkId) {
-					throw new Exception("That network has already been added.");
+			lock (networks) {
+				foreach (var thisNetwork in networks) {
+					if (thisNetwork.NetworkID == networkInfo.NetworkId) {
+						throw new Exception("That network has already been added.");
+					}
 				}
 			}
 
 			var network = Network.FromNetworkInfo(this, networkInfo);
-
-			networks.Add(network);
-
-			/*
-			if (!fileSystem.RootDirectory.HasSubdirectory(network.NetworkID)) {
-				Directory directory = fileSystem.RootDirectory.CreateSubdirectory(network.NetworkID);
-				directory.Requested = true;
+			lock (networks) {
+				networks.Add(network);
 			}
-			*/
 
-		    NetworkAdded?.Invoke (network);
-		    network.Start ();
+			NetworkAdded?.Invoke(network);
+			network.Start();
+			return network;
 		}
 
-		private void RemoveNetwork (Network network)
+		private void RemoveNetwork(Network network)
 		{
 			network.Stop();
-
-			networks.Remove(network);
-
-		    NetworkRemoved?.Invoke(network);
+			lock (networks) {
+				networks.Remove(network);
+			}
+			NetworkRemoved?.Invoke(network);
 		}
-		
-		public Network GetNetwork (string networkId)
+
+		public Network GetNetwork(string networkId)
 		{
-		    return networks.FirstOrDefault(network => network.NetworkID == networkId);
+			lock (networks) {
+				return networks.FirstOrDefault(network => network.NetworkID == networkId);
+			}
 		}
 
-		internal void ConnectTo (ITransport transport, TransportCallback connectCallback)
+		internal void ConnectTo(ITransport transport, TransportCallback connectCallback)
 		{
 			if (transport == null) {
 				throw new ArgumentNullException(nameof(transport));
 			}
-
 			if (transport.Network == null) {
-				throw new ArgumentNullException("transport.Network");
+				throw new ArgumentNullException(nameof(transport));
 			}
 
 			if (transport.ConnectionType == ConnectionType.NodeConnection) {
-				// XXX: This doesn't belong here. Have LocalNodeConnection set this up
-				// and call me with the proper callback.
 				var connection = new LocalNodeConnection(transport);
 				transport.Operation = connection;
 				transport.Network.AddConnection(connection);
-				transportManager.Add(transport, delegate
-				{ 
+				transportManager.Add(transport, delegate {
 					connection.Start();
-				    connectCallback?.Invoke(transport);
+					connectCallback?.Invoke(transport);
 				});
 			} else {
-				transportManager.Add (transport, connectCallback);
+				transportManager.Add(transport, connectCallback);
 			}
 		}
 
-		public int CountTransports (ulong connectionType)
+		public int CountTransports(ulong connectionType)
 		{
-		    return transportManager.Transports.Count(transport => transport.ConnectionType == connectionType);
+			return transportManager.Transports.Count(transport => transport.ConnectionType == connectionType);
 		}
 
 		public TransportManager TransportManager => transportManager;
+		public FileTransferManager FileTransferManager { get; }
+		public Network[] Networks {
+			get {
+				lock (networks) {
+					return networks.ToArray();
+				}
+			}
+		}
 
-	    public FileTransferManager FileTransferManager { get; }
-
-	    public Network[] Networks => networks.ToArray ();
-
-	    public void RescanSharedDirectories ()
+		public void RescanSharedDirectories(bool force = true)
 		{
+			if (OperatingSystem.IsBrowser()) {
+				return;
+			}
 			if (ShareBuilder.Going) {
 				LoggingService.LogDebug("Starting scan over!!");
 				ShareBuilder.Stop();
 			}
-
-			ShareBuilder.Start();
-		}
-		
-		public void RaiseMessageSent (MessageInfo info)
-		{
-		    MessageSent?.Invoke(info);
+			ShareBuilder.Start(force);
 		}
 
-		public void RaiseMessageReceived (MessageInfo info)
-		{
-		    MessageReceived?.Invoke(info);
-		}
+		public void RaiseMessageSent(MessageInfo info) => MessageSent?.Invoke(info);
+		public void RaiseMessageReceived(MessageInfo info) => MessageReceived?.Invoke(info);
 
 		public FailedTransportListener[] FailedTransportListeners => failedTransportListeners.ToArray();
 
-	    public ISettings Settings {
-			get {
-				return settings;
-			}
+		public ISettings Settings {
+			get => settings;
 			set {
 				if (value == null) {
 					throw new ArgumentNullException(nameof(value));
 				}
-				
-				if (settings != null) 
+				if (settings != null) {
 					throw new InvalidOperationException("Settings already set!");
-
-				settings = value;				
-				
+				}
+				settings = value;
 				ReloadSettings();
 			}
 		}
-		
-		public void ReloadSettings ()
-		{				
+
+		public void ReloadSettings()
+		{
 			if (settings.Plugins != null) {
 				foreach (var fileName in settings.Plugins) {
-					LoadPlugin (fileName);
+					LoadPlugin(fileName);
 				}
 			}
 
-		    DestinationManager?.SyncFromSettings();
+			DestinationManager?.SyncFromSettings();
 
-		    // Update listeners
-			foreach (ITransportListener listener in transportListeners)
-			{
-			    var transportListener = listener as TcpTransportListener;
-			    if (transportListener != null) {
+			foreach (var listener in transportListeners) {
+				if (listener is TcpTransportListener transportListener) {
 					transportListener.Port = settings.TcpListenPort;
 				}
 			}
-			
+
 			if (!started)
 				return;
 
-			// Update file transfer options
-			if (settings.EnableGlobalDownloadSpeedLimit) {
-				FileTransferManager.Provider.GlobalDownloadSpeedLimit = settings.GlobalDownloadSpeedLimit * 1024;
-			} else {
-				FileTransferManager.Provider.GlobalDownloadSpeedLimit = 0;
-			}
+			FileTransferManager.Provider.GlobalDownloadSpeedLimit =
+				settings.EnableGlobalDownloadSpeedLimit ? settings.GlobalDownloadSpeedLimit * 1024 : 0;
+			FileTransferManager.Provider.GlobalUploadSpeedLimit =
+				settings.EnableGlobalUploadSpeedLimit ? settings.GlobalUploadSpeedLimit * 1024 : 0;
 
-			if (settings.EnableGlobalUploadSpeedLimit) {
-				FileTransferManager.Provider.GlobalUploadSpeedLimit = settings.GlobalUploadSpeedLimit * 1024;
-			} else {
-				FileTransferManager.Provider.GlobalUploadSpeedLimit = 0;
-			}
-			
-			// Update/remove networks.
 			foreach (var network in Networks) {
 				var oldNick = network.LocalNode.NickName;
 				network.LocalNode.NickName = settings.NickName;
@@ -408,7 +359,6 @@ namespace Meshwork.Backend.Core
 				network.LocalNode.Email = settings.Email;
 
 				var foundNetwork = false;
-				
 				foreach (var networkInfo in settings.Networks) {
 					if (networkInfo.NetworkId == network.NetworkID) {
 						network.UpdateTrustedNodes(networkInfo.TrustedNodes);
@@ -418,7 +368,6 @@ namespace Meshwork.Backend.Core
 				}
 
 				if (!foundNetwork) {
-					// Actually, this network was removed!
 					RemoveNetwork(network);
 				} else {
 					network.SendInfoToTrustedNodes();
@@ -427,7 +376,6 @@ namespace Meshwork.Backend.Core
 				}
 			}
 
-			// Add new networks
 			foreach (var networkInfo in settings.Networks) {
 				if (GetNetwork(networkInfo.NetworkId) == null) {
 					AddNetwork(networkInfo);
@@ -437,7 +385,7 @@ namespace Meshwork.Backend.Core
 			RescanSharedDirectories();
 		}
 
-	    public bool HasExternalIPv6 => DestinationManager.Destinations.Any(destination =>
-	        destination is IPv6Destination && ((IPv6Destination) destination).IsExternal);
+		public bool HasExternalIPv6 => DestinationManager.Destinations.Any(destination =>
+			destination is IPv6Destination v6 && v6.IsExternal);
 	}
 }

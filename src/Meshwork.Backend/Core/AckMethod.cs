@@ -31,6 +31,12 @@ namespace Meshwork.Backend.Core
 		/// <summary> The MessageID this <see cref="AckMethod"/> is intended for. </summary>
 		public string MessageID;
 
+		/// <summary> Expected sender NodeID authorized to ACK this message. </summary>
+		public string ExpectedFromNodeId;
+
+		/// <summary> Creation timestamp for automatic expiration of un-ACKed entries. </summary>
+		public DateTime CreatedAt = DateTime.UtcNow;
+
 		/// <summary> The EventHandler used to invoke the method </summary>
 		public delegate void MethodEventHandler(DateTime timeReceived, object[] args);
 

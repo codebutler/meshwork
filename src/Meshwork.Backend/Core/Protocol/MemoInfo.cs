@@ -13,10 +13,14 @@ namespace Meshwork.Backend.Core.Protocol
 {
 	public struct MemoInfo
 	{
-		public MemoInfo (Memo memo)
+		public MemoInfo()
+		{
+		}
+
+		public MemoInfo(Memo memo)
 		{
 			ID = memo.ID;
-			FromNodeID = memo.Node.NodeID;
+			FromNodeID = memo.Node?.NodeID;
 			CreatedOn = memo.CreatedOn;
 			Signature = memo.Signature;
 			Subject = memo.Subject;

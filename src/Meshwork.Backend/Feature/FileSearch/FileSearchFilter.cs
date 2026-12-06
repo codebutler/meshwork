@@ -32,10 +32,10 @@ namespace Meshwork.Backend.Feature.FileSearch
 
 		public FileSearchFilterField Field {
 			get {
-				return field;
+				return this.field;
 			}
 			set {
-				field = value;
+				this.field = value;
 			}
 		}
 
@@ -97,10 +97,17 @@ namespace Meshwork.Backend.Feature.FileSearch
 							case FileSearchFilterComparison.DoesntContain:
 								return (result.Name.ToLower().IndexOf(Text.ToLower()) == -1);
 							case FileSearchFilterComparison.Regexp:
-								return Regex.IsMatch(result.Name, text);
+								try {
+									return Regex.IsMatch(result.Name, text, RegexOptions.None, TimeSpan.FromMilliseconds(200));
+								} catch (RegexMatchTimeoutException) {
+									return false;
+								}
 						}
 						break;
 					case FileSearchFilterField.Size:
+						if (result.Type == SearchResultType.Directory || result.Size < 0) {
+							return false;
+						}
 						var filterSize = Common.Utils.SizeStringToBytes(Text);
 						switch (Comparison) {
 							case FileSearchFilterComparison.Equals:

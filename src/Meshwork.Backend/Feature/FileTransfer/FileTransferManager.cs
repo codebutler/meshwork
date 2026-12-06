@@ -11,88 +11,112 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using Meshwork.Backend.Core;
+using Meshwork.Backend.Core.Protocol;
 using Meshwork.Backend.Core.Transport;
 using Meshwork.Backend.Feature.FileBrowsing.Filesystem;
-using Meshwork.Backend.Feature.FileTransfer.BitTorrent;
+using Meshwork.Backend.Feature.FileTransfer.Chunked;
 
 namespace Meshwork.Backend.Feature.FileTransfer
 {
-	public delegate void FileTransferEventHandler (IFileTransfer transfer);
-	public delegate void FileTransferErrorEventHandler (IFileTransfer transfer, Exception ex);
-	public delegate void FileTransferPeerEventHandler (IFileTransfer transfer, IFileTransferPeer peer);
+	public delegate void FileTransferEventHandler(IFileTransfer transfer);
+	public delegate void FileTransferErrorEventHandler(IFileTransfer transfer, Exception ex);
+	public delegate void FileTransferPeerEventHandler(IFileTransfer transfer, IFileTransferPeer peer);
 
-	public class FileTransferManager 
+	public class FileTransferManager
 	{
 		public event FileTransferEventHandler NewFileTransfer;
 		public event FileTransferEventHandler FileTransferRemoved;
 
-		IFileTransferProvider provider;
+		private readonly IFileTransferProvider provider;
+		private readonly List<IFileTransfer> transfers = new List<IFileTransfer>();
+		private readonly object syncLock = new object();
 
-		List<IFileTransfer> transfers = new List<IFileTransfer>();
-
-		internal FileTransferManager (Core.Core core)
+		internal FileTransferManager(Core.Core core)
 		{
-			// XXX: Hard-coded for now, may change later!
-			provider = new BitTorrentFileTransferProvider(core);
+			provider = new ChunkedFileTransferProvider(core);
 		}
 
-		// Starts a new file transfer, or adds a new peer if one
-		// already exists.
-		internal IFileTransfer StartTransfer(Network network, Node node, IFile file)
+		internal IFileTransfer StartTransfer(Network network, Node node, IFile file, string transferId = null)
 		{
 			if (node.NodeID == network.Core.MyNodeID) {
 				throw new ArgumentException("You cannot start a file transfer with yourself.");
 			}
-			
-			// Don't download files if it already exists in the completed downloads directory.
-			// If the remote file is different, but has the same filename, it'll globber your copy.
-			if (!(file is LocalFile)) {
-				if (File.Exists(Path.Combine(network.Core.Settings.CompletedDownloadDir, file.Name))) {
+
+			if (!(file is LocalFile) && !string.IsNullOrWhiteSpace(network.Core.Settings.CompletedDownloadDir)) {
+				var safeFileName = Path.GetFileName(file.Name);
+				if (string.IsNullOrWhiteSpace(safeFileName) || safeFileName == "." || safeFileName == "..") {
+					throw new ArgumentException("Invalid remote file name.");
+				}
+				if (File.Exists(Path.Combine(network.Core.Settings.CompletedDownloadDir, safeFileName))) {
 					throw new Exception("A file by that name already exists in your download directory.");
 				}
 			}
 
-			var transfer = GetTransfer(file);
-			if (transfer == null) {
-				transfer = provider.CreateFileTransfer(file);
-				transfers.Add(transfer);
-				RaiseNewTransfer(transfer);
+			IFileTransfer transfer;
+			lock (syncLock) {
+				if (!string.IsNullOrEmpty(transferId)) {
+					transfer = GetTransferById(transferId);
+				} else {
+					transfer = file is LocalFile ? null : GetTransfer(file);
+				}
+				if (transfer == null) {
+					transfer = provider.CreateFileTransfer(file);
+					if (!string.IsNullOrEmpty(transferId) && transfer is ChunkedFileTransfer chunked) {
+						chunked.SetTransferId(transferId);
+					}
+					transfers.Add(transfer);
+					RaiseNewTransfer(transfer);
+				}
 			}
-			
+
 			transfer.AddPeer(network, node);
 			transfer.Start();
 
 			return transfer;
 		}
 
-		public void RemoveTransfer (IFileTransfer transfer)
+		public void RemoveTransfer(IFileTransfer transfer)
 		{
-			if (!transfers.Contains(transfer)) {
-				throw new ArgumentException("Unknown transfer");
+			lock (syncLock) {
+				if (!transfers.Contains(transfer)) {
+					throw new ArgumentException("Unknown transfer");
+				}
+				if (transfer.Status != FileTransferStatus.Completed && transfer.Status != FileTransferStatus.Canceled) {
+					transfer.Cancel();
+				}
+				transfers.Remove(transfer);
 			}
-			
-			transfer.Cancel();
-
-			transfers.Remove(transfer);
-
 			RaiseTransferRemoved(transfer);
 		}
 
 		public IList<IFileTransfer> Transfers {
 			get {
-				return transfers.AsReadOnly();
+				lock (syncLock) {
+					return transfers.ToArray();
+				}
+			}
+		}
+
+		internal IFileTransfer GetTransferById(string transferId)
+		{
+			if (string.IsNullOrEmpty(transferId)) {
+				return null;
+			}
+			lock (syncLock) {
+				return transfers.Find(t => t.Id == transferId);
 			}
 		}
 
 		internal IFileTransfer GetTransferFromInfoHash(string infoHash)
 		{
-			if (infoHash == null || infoHash == string.Empty) {
-				throw new ArgumentNullException("infoHash");
+			if (string.IsNullOrEmpty(infoHash)) {
+				throw new ArgumentNullException(nameof(infoHash));
 			}
-
-			foreach (var transfer in transfers) {
-				if (transfer.File.InfoHash == infoHash) {
-					return transfer;
+			lock (syncLock) {
+				foreach (var transfer in transfers) {
+					if (transfer.File.InfoHash == infoHash) {
+						return transfer;
+					}
 				}
 			}
 			return null;
@@ -100,9 +124,9 @@ namespace Meshwork.Backend.Feature.FileTransfer
 
 		internal IFileTransfer GetTransfer(string filePath)
 		{
-			return transfers.Find(delegate (IFileTransfer t) {
-				return t.File.FullPath == filePath;
-			});
+			lock (syncLock) {
+				return transfers.Find(t => t.File.FullPath == filePath);
+			}
 		}
 
 		internal IFileTransfer GetTransfer(IFile file)
@@ -110,32 +134,31 @@ namespace Meshwork.Backend.Feature.FileTransfer
 			return GetTransfer(file.FullPath);
 		}
 
-		internal void NewIncomingConnection(ITransport transport)
+		internal void HandleChunkRequest(Network network, Node requester, RequestFileChunkInfo info)
 		{
-			var c = new TorrentConnection(transport);
-			((BitTorrentFileTransferProvider)provider).AddConnection(c);
+			((ChunkedFileTransferProvider)provider).HandleChunkRequest(network, requester, info);
 		}
 
-		internal IFileTransferProvider Provider {
-			get {
-				return provider;
-			}
+		internal void HandleChunkData(Network network, Node sender, FileChunkDataInfo info)
+		{
+			((ChunkedFileTransferProvider)provider).HandleChunkData(network, sender, info);
 		}
-	
+
+		internal void NewIncomingConnection(ITransport transport)
+		{
+			LoggingService.LogInfo("Received incoming transfer transport: {0}", transport);
+		}
+
+		internal IFileTransferProvider Provider => provider;
+
 		private void RaiseNewTransfer(IFileTransfer transfer)
 		{
-			LoggingService.LogInfo("Transfer added: {0}", transfer.File.Name);
-			
-			if (NewFileTransfer != null)
-				NewFileTransfer(transfer);
+			NewFileTransfer?.Invoke(transfer);
 		}
 
 		private void RaiseTransferRemoved(IFileTransfer transfer)
 		{
-			LoggingService.LogInfo("Transfer removed: {0}", transfer.File.Name);
-
-			if (FileTransferRemoved != null)
-				FileTransferRemoved(transfer);
+			FileTransferRemoved?.Invoke(transfer);
 		}
 	}
 }

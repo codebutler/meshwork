@@ -19,7 +19,7 @@ using Meshwork.Backend.Feature.FileTransfer;
 using Meshwork.Common;
 using Meshwork.Library.Hyena.Data.Sqlite;
 using Meshwork.Library.Hyena.Query;
-using Mono.Data.Sqlite;
+using Microsoft.Data.Sqlite;
 using ConnectionState = System.Data.ConnectionState;
 
 namespace Meshwork.Backend.Feature.FileBrowsing.Filesystem
@@ -70,13 +70,13 @@ namespace Meshwork.Backend.Feature.FileBrowsing.Filesystem
 		 
 		public static QueryField FileSHA1Field = new QueryField(
 			"sha1", "SHA1", 
-			"SHA1", "directoryitems.sha1", typeof(ExactStringQueryValue),
+			"SHA1", "LOWER(directoryitems.sha1)", typeof(ExactStringQueryValue),
 			"sha1", "sha"
 		);
 		
 		public static QueryField FileInfoHashField = new QueryField(
 			"infohash", "InfoHash", 
-			"Info Hash", "directoryitems.info_hash", typeof(ExactStringQueryValue),
+			"Info Hash", "LOWER(directoryitems.info_hash)", typeof(ExactStringQueryValue),
 			"infohash"
 		);
 		
@@ -85,16 +85,29 @@ namespace Meshwork.Backend.Feature.FileBrowsing.Filesystem
 	    );
 		
 		
+		internal bool IsSqliteDisabled { get; }
+
 		public FileSystemProvider (Core.Core core)
 		{
 		    this.core = core;
+		    IsSqliteDisabled = OperatingSystem.IsBrowser();
             rootDirectory = new RootDirectory(core, this);
 
-		    var path = Path.Combine(core.Settings.DataPath, "shares.db");
+		    if (IsSqliteDisabled) {
+		        yourTotalFiles = 0;
+		        yourTotalBytes = 0;
+		        return;
+		    }
+
+		    var dataDir = string.IsNullOrWhiteSpace(core.Settings.DataPath)
+		        ? Path.Combine(Path.GetTempPath(), "meshwork-data", Guid.NewGuid().ToString("N"))
+		        : core.Settings.DataPath;
+		    Directory.CreateDirectory(dataDir);
+		    var path = Path.Combine(dataDir, "shares.db");
 
 			var create = !File.Exists(path);
 
-			connectionString = $"URI=file:{path},version=3;busy_timeout=300000";
+			connectionString = $"Data Source={path};Default Timeout=300";
 
 			if (!create) {
 				try {
@@ -221,10 +234,13 @@ namespace Meshwork.Backend.Feature.FileBrowsing.Filesystem
 		// FIXME: Eventually, this method should become private.
 		internal IDirectory GetDirectory (string path)
 		{
-			if (!path.StartsWith("/")) path = "/" + path;
-			if (path.EndsWith("/")) path = path.Substring(0, path.Length - 1);
+			if (string.IsNullOrWhiteSpace(path)) {
+				return core.FileSystem.RootDirectory;
+			}
+			path = PathUtil.CleanPath(path);
+			if (path.EndsWith("/") && path.Length > 1) path = path.Substring(0, path.Length - 1);
 			IDirectory directory = core.FileSystem.RootDirectory;
-			if (path.Length > 0) {
+			if (path.Length > 1) {
 				var pathParts = path.Substring(1).Split('/');
 				foreach (var dirName in pathParts)
 				{
@@ -273,8 +289,19 @@ namespace Meshwork.Backend.Feature.FileBrowsing.Filesystem
 
 		public IFile GetFile (string path)
 		{
-			var directoryPath = string.Join("/", path.Split('/').Slice(0, -2));
-			var fileName = path.Split('/').Slice(-1, -1)[0];
+			if (string.IsNullOrWhiteSpace(path)) {
+				return null;
+			}
+			path = PathUtil.CleanPath(path);
+			var parts = path.Split('/');
+			if (parts.Length < 2) {
+				return null;
+			}
+			var directoryPath = string.Join("/", parts.Slice(0, -2));
+			var fileName = parts[parts.Length - 1];
+			if (string.IsNullOrEmpty(fileName)) {
+				return null;
+			}
 			var directory = GetDirectory(directoryPath);
 			if (directory != null) {
 				return directory.GetFile(fileName);
@@ -289,41 +316,65 @@ namespace Meshwork.Backend.Feature.FileBrowsing.Filesystem
 
 		internal T UseConnection<T> (DbMethod<T> method, bool write)
 		{
-			IDbConnection theConnection;
+			IDbConnection theConnection = null;
 
-			// Try to let any pending reads go through if we need to write,
-			// since it locks everything.
-			if (write) {
-				var start = DateTime.Now;
-				while (workingConnections.Count > 0) {
-					Thread.Sleep(1);
-					if ((DateTime.Now - start).TotalSeconds >= 1) {
-						// After a second, give up and go anyway.
+			if (write && !OperatingSystem.IsBrowser()) {
+				var start = DateTime.UtcNow;
+				while (true) {
+					int active;
+					lock (workingConnections) {
+						active = workingConnections.Count;
+					}
+					if (active == 0 || (DateTime.UtcNow - start).TotalSeconds >= 1) {
 						break;
 					}
+					Thread.Sleep(1);
 				}
 			}
 
 			lock (connections) {
-				theConnection = connections.Find(delegate (IDbConnection c) { return c.State == ConnectionState.Open; });
-				connections.Remove(theConnection);
+				theConnection = connections.Find(c => c.State == ConnectionState.Open);
+				if (theConnection != null) {
+					connections.Remove(theConnection);
+				}
 			}
 
 			if (theConnection == null) {
 				theConnection = CreateDbConnection();
 			}
 
-			workingConnections.Add(theConnection);
-
-			var result = method(theConnection);
-
-			workingConnections.Remove(theConnection);
-
-			lock (connections) {
-				connections.Add(theConnection);
+			lock (workingConnections) {
+				workingConnections.Add(theConnection);
 			}
 
-			return result;
+			try {
+				return method(theConnection);
+			} finally {
+				lock (workingConnections) {
+					workingConnections.Remove(theConnection);
+				}
+
+				if (theConnection.State == ConnectionState.Open) {
+					lock (connections) {
+						connections.Add(theConnection);
+					}
+				} else {
+					try { theConnection.Dispose(); } catch { }
+				}
+			}
+		}
+
+		internal void CloseAllConnections()
+		{
+			List<IDbConnection> toClose;
+			lock (connections) {
+				toClose = new List<IDbConnection>(connections);
+				connections.Clear();
+			}
+			foreach (var conn in toClose) {
+				try { conn.Close(); } catch { }
+				try { conn.Dispose(); } catch { }
+			}
 		}
 
 		internal void UseConnection (DbMethod method)
@@ -343,6 +394,7 @@ namespace Meshwork.Backend.Feature.FileBrowsing.Filesystem
 		{
 			var connection = new SqliteConnection(connectionString);
 			connection.Open ();
+			SqliteUtils.RegisterFunctions(connection);
 			return connection;
 		}
 
@@ -352,35 +404,38 @@ namespace Meshwork.Backend.Feature.FileBrowsing.Filesystem
 
 		public long TotalDirectories {
 			get {
+				if (IsSqliteDisabled) return 0;
 				return UseConnection(delegate (IDbConnection connection) {
 					var query = "SELECT count(*) FROM directoryitems WHERE type='D'";
 					var command = connection.CreateCommand();
 					command.CommandText = query;
 					var result = ExecuteScalar(command);
-					return (result == null) ? 0 : (long)result;
+					return (result == null || result is DBNull) ? 0 : Convert.ToInt64(result);
 				});
 			}
 		}
 		public long TotalFiles {
 			get {
+				if (IsSqliteDisabled) return 0;
 				return UseConnection(delegate (IDbConnection connection) {
 					var query = "SELECT count(*) FROM directoryitems WHERE type='F'";
 					var command = connection.CreateCommand();
 					command.CommandText = query;
 					var result = ExecuteScalar(command);
-					return (result == null) ? 0 : (long)result;
+					return (result == null || result is DBNull) ? 0 : Convert.ToInt64(result);
 				});
 			}
 		}
 
 		public long TotalBytes {
 			get {
+				if (IsSqliteDisabled) return 0;
 				return UseConnection(delegate (IDbConnection connection) {
 					var query = "SELECT sum(length) FROM directoryitems WHERE type='F'";
 					var command = connection.CreateCommand();
 					command.CommandText = query;
 					var result = ExecuteScalar(command);
-					return (result == null) ? 0 : (long)result;
+					return (result == null || result is DBNull) ? 0 : Convert.ToInt64(result);
 				});
 			}
 		}
@@ -388,6 +443,7 @@ namespace Meshwork.Backend.Feature.FileBrowsing.Filesystem
 		public long YourTotalFiles {
 			get
 			{
+				if (IsSqliteDisabled) return 0;
 			    if (yourTotalFiles != -1) {
 					return yourTotalFiles;
 				}
@@ -396,7 +452,7 @@ namespace Meshwork.Backend.Feature.FileBrowsing.Filesystem
 			        var command = connection.CreateCommand();
 			        command.CommandText = query;
 			        var result = ExecuteScalar(command);
-			        yourTotalFiles = (result is DBNull) ? 0 : (long)result;
+			        yourTotalFiles = (result == null || result is DBNull) ? 0 : Convert.ToInt64(result);
 			        return yourTotalFiles;
 			    });
 			}
@@ -405,6 +461,7 @@ namespace Meshwork.Backend.Feature.FileBrowsing.Filesystem
 		public long YourTotalBytes {
 			get
 			{
+				if (IsSqliteDisabled) return 0;
 			    if (yourTotalBytes != -1) {
 					return yourTotalBytes;
 				}
@@ -413,7 +470,7 @@ namespace Meshwork.Backend.Feature.FileBrowsing.Filesystem
 			        var command = connection.CreateCommand();
 			        command.CommandText = query;
 			        var result = ExecuteScalar(command);
-			        yourTotalBytes = (result is DBNull) ? 0 : (long)result;
+			        yourTotalBytes = (result == null || result is DBNull) ? 0 : Convert.ToInt64(result);
 			        return yourTotalBytes;
 			    });
 			}
@@ -421,37 +478,46 @@ namespace Meshwork.Backend.Feature.FileBrowsing.Filesystem
 
 		public SearchResultInfo SearchFiles(string query)
 		{
-			string           sql;
-			IDbCommand       command;
-			DataSet          ds;
-			int              x;
-			SearchResultInfo result;
-
 			var directories = new List<string>();
 			var files = new List<SharedFileListing>();
+			var result = new SearchResultInfo {
+				Files = Array.Empty<SharedFileListing>(),
+				Directories = Array.Empty<string>()
+			};
 
-			result = new SearchResultInfo();
+			if (IsSqliteDisabled || string.IsNullOrWhiteSpace(query) || query.Length > 512) {
+				return result;
+			}
 
 			var queryNode = UserQueryParser.Parse(query, FieldSet);
+			if (queryNode == null) {
+				return result;
+			}
 			var queryFragment = queryNode.ToSql(FieldSet);
+			if (string.IsNullOrWhiteSpace(queryFragment)) {
+				return result;
+			}
 
 			var sb = new StringBuilder();
-			sb.Append("SELECT * FROM directoryitems WHERE ");
+			sb.Append("SELECT * FROM directoryitems WHERE (");
 			sb.Append(queryFragment);
-			sb.AppendFormat(" LIMIT {0}", MAX_RESULTS);
+			sb.AppendFormat(") LIMIT {0}", MAX_RESULTS);
 
 			UseConnection(delegate (IDbConnection connection) {
-				command = connection.CreateCommand();
+				var command = connection.CreateCommand();
 				command.CommandText = sb.ToString();
 
-				ds = ExecuteDataSet(command);
+				var ds = ExecuteDataSet(command);
 
-				for (x = 0; x < ds.Tables[0].Rows.Count; x++) {
-					if (ds.Tables[0].Rows[x]["type"].ToString() == "F") {
-						files.Add(new SharedFileListing(LocalFile.FromDataRow(core.FileSystem, ds.Tables[0].Rows[x]), false));
+				for (var x = 0; x < ds.Tables[0].Rows.Count; x++) {
+					var row = ds.Tables[0].Rows[x];
+					if (row["type"].ToString() == "F") {
+						var localFile = LocalFile.FromDataRow(core.FileSystem, row);
+						if (!string.IsNullOrEmpty(localFile.InfoHash)) {
+							files.Add(new SharedFileListing(localFile, false));
+						}
 					} else {
-						var dir = LocalDirectory.FromDataRow(this, ds.Tables[0].Rows[x]);
-						// FIXME: Ugly: Remove '/local' from begining of path
+						var dir = LocalDirectory.FromDataRow(this, row);
 						var path = "/" + string.Join("/", dir.FullPath.Split('/').Slice(2));
 						directories.Add(path);
 					}
@@ -492,7 +558,7 @@ namespace Meshwork.Backend.Feature.FileBrowsing.Filesystem
 					";
 					ExecuteNonQuery(command);
 
-					command.CommandText = "INSERT INTO properties (name, value) VALUES (\"version\", @version)";
+					command.CommandText = "INSERT INTO properties (name, value) VALUES ('version', @version)";
 					AddParameter (command, "@version", SCHEMA_VERSION);
 					ExecuteNonQuery(command);
 
@@ -580,16 +646,18 @@ namespace Meshwork.Backend.Feature.FileBrowsing.Filesystem
 		{
 			var param = command.CreateParameter();
 			param.ParameterName = name;
-			param.Value = value;
+			param.Value = value ?? DBNull.Value;
 			command.Parameters.Add(param);
 		}
 
 		public DataSet ExecuteDataSet (IDbCommand command)
 		{
 			LoggingService.LogDebug("ExecuteDataSet: {0}", GetCommandTextWithParameters(command));
-			IDbDataAdapter adapter = new SqliteDataAdapter((SqliteCommand)command);
+			using var reader = command.ExecuteReader();
+			var table = new DataTable();
+			table.Load(reader);
 			var ds = new DataSet();
-			adapter.Fill(ds);
+			ds.Tables.Add(table);
 			return ds;
 		}
 

@@ -1,6 +1,5 @@
 using System;
 using System.IO;
-using System.Security.Cryptography;
 using Meshwork.Backend.Core;
 
 namespace Meshwork.Client.Console
@@ -14,22 +13,25 @@ namespace Meshwork.Client.Console
 			settings.FileName = fileName;
 
 			System.Console.Write("NickName = ");
-			settings.NickName = System.Console.ReadLine();
+			var nickName = System.Console.ReadLine()?.Trim();
+			settings.NickName = string.IsNullOrEmpty(nickName) ? Environment.UserName : nickName;
 
 			System.Console.Write("\nReal Name = ");
-			settings.RealName = System.Console.ReadLine();
+			var realName = System.Console.ReadLine()?.Trim();
+			settings.RealName = string.IsNullOrEmpty(realName) ? settings.NickName : realName;
 
-			System.Console.Write("\nGenerating keypair....");
+			System.Console.Write("\nGenerating Ed25519 keypair....");
 
-		    var newKey = new RSACryptoServiceProvider (2048);
-		    settings.PrivateKey = newKey.ToXmlString(true);
+		    var identity = CryptoIdentity.Generate();
+		    settings.PrivateKey = identity.ExportPrivateKeyBase64();
 
 			System.Console.Write("Done!\n\nNow you need to define a network.\n\n");
 
 			var networkInfo = new NetworkInfo();
 
 			System.Console.Write("Network Name = ");
-			networkInfo.NetworkName = System.Console.ReadLine();
+			var networkName = System.Console.ReadLine()?.Trim();
+			networkInfo.NetworkName = string.IsNullOrEmpty(networkName) ? "Default Network" : networkName;
 
 			settings.Networks.Add(networkInfo);
 

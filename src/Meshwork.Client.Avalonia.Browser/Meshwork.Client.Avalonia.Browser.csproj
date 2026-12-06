@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk.WebAssembly">
+  <PropertyGroup>
+    <TargetFramework>net11.0-browser</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
+    <WasmMainJSPath>wwwroot/main.js</WasmMainJSPath>
+    <JsonSerializerIsReflectionEnabledByDefault>true</JsonSerializerIsReflectionEnabledByDefault>
+    <PublishTrimmed>false</PublishTrimmed>
+    <RootNamespace>Meshwork.Client.Avalonia.Browser</RootNamespace>
+    <AssemblyName>Meshwork.Client.Avalonia.Browser</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Avalonia.Browser" Version="12.2.1" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Meshwork.Client.Avalonia\Meshwork.Client.Avalonia.csproj" />
+    <ProjectReference Include="..\Meshwork.Backend\Meshwork.Backend.csproj" />
+  </ItemGroup>
+</Project>

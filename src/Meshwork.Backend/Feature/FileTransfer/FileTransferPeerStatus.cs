@@ -37,6 +37,11 @@ namespace Meshwork.Backend.Feature.FileTransfer
 		///Peer has paused transfer.
 		///</summary>
 		Paused,
+
+		///<summary>
+		///Peer completed transfer.
+		///</summary>
+		Completed,
 	
 		///<summary>
 		///Something went wrong.

@@ -27,7 +27,7 @@
 //
 
 using System.Xml;
-using Mono.Unix;
+using Meshwork.Library.Hyena;
 
 namespace Meshwork.Library.Hyena.Query
 {

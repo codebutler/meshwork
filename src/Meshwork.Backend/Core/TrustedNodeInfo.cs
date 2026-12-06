@@ -9,7 +9,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.Security.Cryptography;
 using Meshwork.Backend.Core.Destination;
 using Meshwork.Backend.Core.Protocol;
 
@@ -19,14 +18,13 @@ namespace Meshwork.Backend.Core
 	{
 	    public TrustedNodeInfo()
 	    {
-
 	    }
 
 	    public TrustedNodeInfo(PublicKey publicKey)
 	    {
 	        Identifier = publicKey.Nickname;
 	        NodeId = publicKey.Fingerprint;
-	        PublicKey = publicKey.Key;
+	        PublicKey = publicKey.Fingerprint;
 	    }
 
 	    public TrustedNodeInfo(
@@ -35,8 +33,8 @@ namespace Meshwork.Backend.Core
 	        string publicKey)
 	    {
 	        Identifier = identifier;
-	        NodeId = nodeId;
-	        PublicKey = publicKey;
+	        NodeId = nodeId?.ToUpperInvariant();
+	        PublicKey = string.IsNullOrWhiteSpace(publicKey) ? NodeId : publicKey.Trim().ToUpperInvariant();
 	    }
 
 	    public string Identifier { get; set; }
@@ -57,18 +55,29 @@ namespace Meshwork.Backend.Core
 
 	    public DateTime? LastConnected { get; set; }
 
-	    public IList<DestinationInfo> DestinationInfos { get; private set; } = new List<DestinationInfo>();
+	    public IList<DestinationInfo> DestinationInfos { get; set; } = new List<DestinationInfo>();
 
-	    // FIXME: Cache this again...
-	    public RSACryptoServiceProvider CreateCrypto()
+	    public byte[] GetPublicKeyBytes()
 	    {
-	        var crypto = new RSACryptoServiceProvider(new CspParameters());
-	        crypto.FromXmlString(PublicKey);
-	        return crypto;
+	        var hex = CryptoIdentity.IsValidNodeId(PublicKey) ? PublicKey : NodeId;
+	        if (!CryptoIdentity.IsValidNodeId(hex)) {
+	            throw new InvalidOperationException($"Trusted node '{Identifier}' does not have a valid Ed25519 public key.");
+	        }
+	        return Convert.FromHexString(hex);
 	    }
 
-	    public IDestination[] GetDestinations(Core core) {
+	    public bool VerifySignature(byte[] data, byte[] signature)
+	    {
+	        var keyHex = CryptoIdentity.IsValidNodeId(PublicKey) ? PublicKey : NodeId;
+	        return CryptoIdentity.Verify(keyHex, data, signature);
+	    }
+
+	    public IDestination[] GetDestinations(Core core)
+	    {
             var result = new List<IDestination>();
+            if (DestinationInfos == null) {
+                return result.ToArray();
+            }
             foreach (var info in DestinationInfos) {
                 if (info.IsSupported(core)) {
                     info.CreateAndAddDestination(core, result);
@@ -77,20 +86,24 @@ namespace Meshwork.Backend.Core
             return result.ToArray();
 		}
 
-		public IDestination GetFirstConnectableDestination(Core core) {
+		public IDestination GetFirstConnectableDestination(Core core)
+		{
             var destinations = GetConnectableDestinations(core);
             return destinations.Length == 0 ? null : destinations[0];
 		}
 
 		/// <summary>Get a list of destinations that we can connect to.</summary>
-		public IDestination[] GetConnectableDestinations(Core core) {
+		public IDestination[] GetConnectableDestinations(Core core)
+		{
             return DestinationManager.GetConnectableDestinations(GetDestinations(core));
 		}
 
 	    public void Update(NodeInfo nodeInfo)
 	    {
 	        Identifier = nodeInfo.NickName;
-	        DestinationInfos = new List<DestinationInfo>(nodeInfo.DestinationInfos).AsReadOnly();
+	        DestinationInfos = nodeInfo.DestinationInfos != null
+	            ? new List<DestinationInfo>(nodeInfo.DestinationInfos).AsReadOnly()
+	            : new List<DestinationInfo>().AsReadOnly();
 	    }
 	}
 }

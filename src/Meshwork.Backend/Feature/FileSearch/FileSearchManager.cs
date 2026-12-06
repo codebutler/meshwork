@@ -50,7 +50,9 @@ namespace Meshwork.Backend.Feature.FileSearch
 
 		public void AddFileSearch (FileSearch search)
 		{
-			fileSearches.Add(search);
+			lock (fileSearches) {
+				fileSearches.Add(search);
+			}
 
 		    SearchAdded?.Invoke(search);
 
@@ -63,11 +65,12 @@ namespace Meshwork.Backend.Feature.FileSearch
 
 		public void RemoveFileSearch (FileSearch search)
 		{
-			if (fileSearches.Contains(search)) {
-				fileSearches.Remove(search);
-				if (SearchRemoved != null) {
-					SearchRemoved(search);
-				}
+			bool removed;
+			lock (fileSearches) {
+				removed = fileSearches.Remove(search);
+			}
+			if (removed) {
+				SearchRemoved?.Invoke(search);
 			} else {
 				throw new InvalidOperationException("Search is not known.");
 			}
@@ -85,7 +88,11 @@ namespace Meshwork.Backend.Feature.FileSearch
 
 		private void network_ReceivedSearchResult (Network network, SearchResultInfoEventArgs args)
 		{
-			foreach (var thisSearch in fileSearches) {
+			FileSearch[] snapshot;
+			lock (fileSearches) {
+				snapshot = fileSearches.ToArray();
+			}
+			foreach (var thisSearch in snapshot) {
 				if (thisSearch.Id == args.Info.SearchId) {
 					thisSearch.AppendResults(args.Node, args.Info);
 					return;

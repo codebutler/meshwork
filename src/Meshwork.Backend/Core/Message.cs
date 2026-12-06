@@ -1,431 +1,423 @@
 //
-// Message.cs: Reperesents a Meshwork message
+// Message.cs: Represents a Meshwork binary wire message
 //
-// Author:
+// Authors:
 //   Eric Butler <eric@extremeboredom.net>
 //
 // (C) 2005 FileFind.net (http://filefind.net)
-// 
+//
 
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Security.Cryptography;
-using System.Text;
 using Meshwork.Backend.Core.Protocol;
-using Meshwork.Common;
 using Meshwork.Common.Serialization;
 
 namespace Meshwork.Backend.Core
 {
 	public class Message
 	{
-		Network network;
-		byte[] data;
-		
-		private Message (Network network, byte[] data, out string messageFrom)
+		public const byte Magic0 = (byte)'M';
+		public const byte Magic1 = (byte)'W';
+		public const byte WireVersion = 0x03;
+		public const byte DefaultTtl = 16;
+		public const int HeaderSize = 110;
+		public const int MaxPayloadSize = 4 * 1024 * 1024;
+		public const int MinPacketSize = HeaderSize + CryptoIdentity.SignatureSize; // 174 bytes
+		public const long MaxClockSkewSeconds = 600; // 10-minute replay freshness window
+
+		private const byte FlagEncrypted = 0x01;
+		private const byte FlagCompressed = 0x02;
+
+		private static byte[] BuildAad(byte[] packetHeader)
+		{
+			// Bind Magic, WireVersion [0..3) + Flags..E2ENonce [4..106) (everything except mutable TTL at index 3 and PayloadLength)
+			var aad = new byte[3 + 102];
+			Buffer.BlockCopy(packetHeader, 0, aad, 0, 3);
+			Buffer.BlockCopy(packetHeader, 4, aad, 3, 102);
+			return aad;
+		}
+
+		private readonly Network network;
+		private byte[] data;
+
+		private byte ttl = DefaultTtl;
+		private byte flags;
+		private string from;
+		private string to = Network.BroadcastNodeID;
+		private MessageType type;
+		private string id;
+		private ulong timestamp;
+		private object content;
+
+		private Message(Network network, byte[] rawData, out string messageFrom)
 		{
 			if (network == null) {
 				throw new ArgumentNullException(nameof(network));
 			}
-			
-			if (data == null) {
-				throw new ArgumentNullException(nameof(data));
+			if (rawData == null) {
+				throw new ArgumentNullException(nameof(rawData));
 			}
-			
+			if (rawData.Length < MinPacketSize) {
+				throw new FormatException($"Message too short ({rawData.Length} bytes; min {MinPacketSize}).");
+			}
+
 			this.network = network;
-			this.data = data;
-			
-			// Read message header
-			
-			var offset = 0;
-				    
-			signatureLength = EndianBitConverter.ToUInt64(data, offset);
-			offset += 8;
-			
-			signature = new byte[signatureLength];
-			Buffer.BlockCopy(data, offset, signature, 0, (int)signatureLength);
-			offset += (int)signatureLength;
+			data = (byte[])rawData.Clone();
 
-			var fromBuffer = new byte[64];
-			Buffer.BlockCopy(data, offset, fromBuffer, 0, fromBuffer.Length);
-			from = BitConverter.ToString(fromBuffer).Replace("-", string.Empty);
-			messageFrom = from;
-			offset += 64;
-			
-			var toBuffer = new byte[64];
-			Buffer.BlockCopy(data, offset, toBuffer, 0, toBuffer.Length);
-			to = BitConverter.ToString(toBuffer).Replace("-", string.Empty);
-			offset += 64;
+			if (data[0] != Magic0 || data[1] != Magic1) {
+				throw new FormatException("Invalid Meshwork packet magic.");
+			}
+			if (data[2] != WireVersion) {
+				throw new FormatException($"Unsupported Meshwork wire version: {data[2]}.");
+			}
 
-			type = (MessageType)data[offset];
-			offset += 1;
-			
-			var idBytes = new byte[16];
-			Buffer.BlockCopy(data, offset, idBytes, 0, 16);
+			ttl = data[3];
+			flags = data[4];
+			type = (MessageType)data[5];
+
+			var idBytes = data.AsSpan(6, 16);
 			id = new Guid(idBytes).ToString();
-			offset += 16;
-			
-			timestamp = EndianBitConverter.ToUInt64(data, offset);
-			offset += 8;
 
-			contentLength = EndianBitConverter.ToInt32(data, offset);
-			offset += 4;
+			timestamp = BinaryPrimitives.ReadUInt64LittleEndian(data.AsSpan(22, 8));
 
-			var remainingLength = data.Length - offset;
-			if (remainingLength != contentLength) {
-				throw new Exception($"Message size mismatch! Content length should be {contentLength}, was {remainingLength}");
+			var fromBytes = data.AsSpan(30, 32).ToArray();
+			from = Convert.ToHexString(fromBytes);
+			messageFrom = from;
+
+			var toBytes = data.AsSpan(62, 32);
+			to = Convert.ToHexString(toBytes);
+
+			var e2eNonce = data.AsSpan(94, 12).ToArray();
+			var payloadLength = BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(106, 4));
+			if (payloadLength < 0 || payloadLength > MaxPayloadSize) {
+				throw new FormatException($"Invalid payload length: {payloadLength}.");
 			}
-			
-			// If this message isn't for us, ignore the content.
-			if (to == network.Core.MyNodeID || to == Network.BroadcastNodeID) {
-				
-				var contentBuffer = new byte[contentLength];
-				Buffer.BlockCopy(data, offset, contentBuffer, 0, contentLength);		
-				
-				// Decrypt if needed			
-				
-				if (TypeIsEncrypted(type)) {
-					if (From != network.Core.MyNodeID) {
-						if (network.Nodes.ContainsKey(From)) {
-							contentBuffer = Encryption.Decrypt(network.Nodes[From].CreateDecryptor(), contentBuffer);
-						} else {
-							throw new Exception($"Node not found: {From}");
-						}
-					} else {
-						contentBuffer = Encryption.Decrypt(network.Nodes[To].CreateDecryptor(), contentBuffer);
-					}
+
+			var expectedLength = HeaderSize + payloadLength + CryptoIdentity.SignatureSize;
+			if (data.Length != expectedLength) {
+				throw new Exception($"Message size mismatch! Content length should be {payloadLength}, total length was {data.Length}, expected {expectedLength}");
+			}
+
+			// Verify Ed25519 signature over [0..3] + [4..110+N] (excludes mutable TTL byte at index 3 and trailing 64B signature)
+			var signedInputLength = 3 + (HeaderSize + payloadLength - 4);
+			var signedInput = new byte[signedInputLength];
+			Buffer.BlockCopy(data, 0, signedInput, 0, 3);
+			Buffer.BlockCopy(data, 4, signedInput, 3, HeaderSize + payloadLength - 4);
+
+			var signature = data.AsSpan(HeaderSize + payloadLength, CryptoIdentity.SignatureSize).ToArray();
+			if (!CryptoIdentity.Verify(fromBytes, signedInput, signature)) {
+				throw new InvalidSignatureException();
+			}
+
+			// Enforce replay freshness window on signed Timestamp
+			if (timestamp > 0) {
+				var now = Common.Utils.GetUnixTimestamp();
+				var skew = now >= timestamp ? now - timestamp : timestamp - now;
+				if (skew > (ulong)MaxClockSkewSeconds) {
+					throw new FormatException($"Message timestamp outside freshness window (skew {skew}s > {MaxClockSkewSeconds}s).");
 				}
-				
-				// Verify signature
-				
-				if (From != network.Core.MyNodeID) {
-					if (network.TrustedNodes.ContainsKey(from)) {
-						var validSignature = network.TrustedNodes[from].CreateCrypto().VerifyData (contentBuffer, new SHA1CryptoServiceProvider(), signature);
-						if (validSignature == false) {
-							throw new InvalidSignatureException();
-						}
-					} else if (TypeIsEncrypted(type)) {
-						throw new Exception ("Unable to verify message signature! (Type: " + type + ")");
-					}
-				} else {
-					var validSignature = network.Core.CryptoProvider.VerifyData (contentBuffer, new SHA1CryptoServiceProvider(), signature);
-					if (validSignature == false) {
-						throw new InvalidSignatureException();
-					}
-				}			
-	
-				// Now deserialize content
-				content = Json.Deserialize(Encoding.UTF8.GetString(contentBuffer), MessageTypeToType[type]);
 			}
-		}
-		
-		public static Message Parse (Network network, byte[] data, out string messageFrom)
-		{
-			var message = new Message(network, data, out messageFrom);
-			return message;
+
+			// Deserialize payload only if addressed to us or broadcast
+			if (to == network.Core.MyNodeID || to == Network.BroadcastNodeID) {
+				var payloadBytes = new byte[payloadLength];
+				Buffer.BlockCopy(data, HeaderSize, payloadBytes, 0, payloadLength);
+
+				var isEncrypted = (flags & FlagEncrypted) != 0;
+				var isCompressed = (flags & FlagCompressed) != 0;
+
+				if (TypeIsEncrypted(type) && !isEncrypted) {
+					throw new UnableToDecryptException();
+				}
+
+				if (isEncrypted) {
+					var peerNodeId = from != network.Core.MyNodeID ? from : to;
+					if (!network.TryGetNode(peerNodeId, out var peerNode)) {
+						throw new UnableToDecryptException();
+					}
+					var aad = BuildAad(data);
+					payloadBytes = peerNode.DecryptSessionData(payloadBytes, e2eNonce, aad);
+				}
+
+				if (MessageTypeToType.TryGetValue(type, out var targetType)) {
+					content = MeshworkSerializer.Deserialize(payloadBytes, targetType, isCompressed);
+				}
+			}
 		}
 
-		public Message (Network network, MessageType type)
+		public static Message Parse(Network network, byte[] data, out string messageFrom)
 		{
-			if (network == null) {
-				throw new ArgumentNullException("network");
-			}
-			
+			return new Message(network, data, out messageFrom);
+		}
+
+		public Message(Network network, MessageType type)
+		{
+			this.network = network ?? throw new ArgumentNullException(nameof(network));
 			from = network.LocalNode.NodeID;
 			this.type = type;
 			id = network.CreateMessageID();
 			timestamp = Common.Utils.GetUnixTimestamp();
-
-			this.network = network;
 		}
 
-		// Messages use the order as layed out:
+		public byte TTL {
+			get => ttl;
+			set {
+				ttl = value;
+				if (data != null) {
+					data[3] = ttl;
+				}
+			}
+		}
 
-		ulong signatureLength;
-		byte[] signature;						// Cryptographic signature of everything below (8 bytes)
-
-		string from;							// SHA512(PublicKey) of sender (128 bytes)
-		string to = Network.BroadcastNodeID;	// SHA512(PublicKey) of recepient
-		MessageType type; 						// MessageTypes enum (1 byte)
-		string id;								// Message ID - Randomly generated (16 bytes over wire)
-		ulong timestamp;						// Unix timestamp of message creation time (8 bytes)
-		int contentLength;						// Size of content (4 bytes)
-		
-		object content;							// Message content (represented as a byte[])
-
-		// --
+		public bool DecrementTtl()
+		{
+			if (ttl <= 1) {
+				return false;
+			}
+			TTL = (byte)(ttl - 1);
+			return true;
+		}
 
 		public string From {
-			get {
-				return from;
-			}
+			get => from;
 			set {
 				if (data != null)
 					throw new InvalidOperationException("Message has already been signed");
-				
-				if (!network.Nodes.ContainsKey(value)) {
-					throw new Exception ("The specified node was not found (" + value + ").");
-				}
-			    from = value;
+				if (!CryptoIdentity.IsValidNodeId(value))
+					throw new ArgumentException("Invalid NodeID: " + value, nameof(value));
+				from = value.ToUpperInvariant();
 			}
 		}
 
 		public string To {
-			get
-			{
-			    if (to == null)
-					return Network.BroadcastNodeID;
-			    return to;
-			}
+			get => to ?? Network.BroadcastNodeID;
 			set {
 				if (data != null)
 					throw new InvalidOperationException("Message has already been signed");
-				
-				if (value == null) {
-					throw new ArgumentNullException("value");
-				}
-
-				if ((!network.Nodes.ContainsKey(value)) & value != Network.BroadcastNodeID) {
-					throw new Exception ("The specified node was not found (" + value + ").");
-				}
-			    to = value;
+				if (value == null)
+					throw new ArgumentNullException(nameof(value));
+				if (value != Network.BroadcastNodeID && !CryptoIdentity.IsValidNodeId(value))
+					throw new ArgumentException("Invalid destination NodeID: " + value, nameof(value));
+				to = value.ToUpperInvariant();
 			}
 		}
-		
+
 		public MessageType Type {
-			get {
-				return type;
-			}
+			get => type;
 			set {
 				if (data != null)
 					throw new InvalidOperationException("Message has already been signed");
-				
 				type = value;
 			}
 		}
 
 		public string MessageID {
+			get => id;
 			set {
 				if (data != null)
 					throw new InvalidOperationException("Message has already been signed");
-				
-				if (value.Length == 16)
-					id = value;
-				else
-					throw new InvalidOperationException("MessageID must be 16 bytes.");
-			}
-			get {
-				return id;
+				if (!Guid.TryParse(value, out _))
+					throw new InvalidOperationException("MessageID must be a valid GUID.");
+				id = value;
 			}
 		}
-		
+
 		public ulong Timestamp {
+			get => timestamp;
 			set {
 				if (data != null)
 					throw new InvalidOperationException("Message has already been signed");
-				
-				//TODO: verify that it is a valid unix epoch timestamp
 				timestamp = value;
-			}
-			get {
-				return timestamp;
 			}
 		}
 
 		public object Content {
-			get {
-				return content;
-			}
+			get => content;
 			set {
 				if (data != null)
 					throw new InvalidOperationException("Message has already been signed");
-				
 				content = value;
 			}
 		}
 
-		// --
-		
 		public byte[] GetAssembledData()
 		{
-			if (data != null)
+			if (data != null) {
+				data[3] = ttl;
 				return data;
-			
-			var index = 0;
-			byte[] buffer;
-
-			var contentBytes = Encoding.UTF8.GetBytes(Json.Serialize(content));
-			
-			// Sign before encrypting
-			signature = network.Core.CryptoProvider.SignData(contentBytes, new SHA1CryptoServiceProvider());
-			signatureLength = (ulong)signature.Length;
-			
-			if (TypeIsEncrypted(type)) {
-
-				if (!network.Nodes.ContainsKey(to)) {
-					throw new Exception ("network.Nodes[to] was null!... to was " +  to);
-				}
-			
-				// Encrypt if needed
-				contentBytes = Encryption.Encrypt(network.Nodes[to].CreateEncryptor(), contentBytes);
 			}
-			
-			signatureLength = (ulong)signature.Length;
-			contentLength = contentBytes.Length;
-			
-			buffer = new byte[8 + (int)signatureLength + 64 + 64 + 1 + 16 + 8 + 4 + contentBytes.Length];
 
-			AppendULongToBuffer(signatureLength, ref buffer, ref index);	// 8
-			AppendBytesToBuffer(signature, ref buffer, ref index);			// ?
+			if (!MessageTypeToType.TryGetValue(type, out var serializedType)) {
+				throw new InvalidOperationException($"No payload type registered for message type {type}.");
+			}
 
-			AppendStringToBuffer(from, ref buffer, ref index); 				// 64
-			AppendStringToBuffer(to, ref buffer, ref index); 				// 64
-			
-			AppendByteToBuffer((byte)type, ref buffer, ref index);			// 1
-			
-			var idBytes = new Guid(id).ToByteArray();
-			AppendBytesToBuffer(idBytes, ref buffer, ref index); 			// 16
+			var rawPayload = MeshworkSerializer.Serialize(content, serializedType, compress: false);
+			var useCompression = false;
+			var payloadBytes = rawPayload;
+			if (rawPayload.Length >= 64) {
+				var compressedPayload = MeshworkSerializer.Serialize(content, serializedType, compress: true);
+				if (compressedPayload.Length < rawPayload.Length) {
+					useCompression = true;
+					payloadBytes = compressedPayload;
+				}
+			}
 
-			AppendULongToBuffer(timestamp, ref buffer, ref index);			// 8
-			AppendIntToBuffer(contentLength, ref buffer, ref index);		// 4
+			var encrypt = TypeIsEncrypted(type);
+			byte packetFlags = 0;
+			if (encrypt) packetFlags |= FlagEncrypted;
+			if (useCompression) packetFlags |= FlagCompressed;
+			flags = packetFlags;
 
-			AppendBytesToBuffer(contentBytes, ref buffer, ref index);		// ?
+			Node targetNode = null;
+			if (encrypt && !network.TryGetNode(To, out targetNode)) {
+				throw new Exception($"Target node {To} not found for encrypted message {type}.");
+			}
 
-			if (index != buffer.Length)
-				throw new Exception ("Array was the wrong size: " + index + " " + buffer.Length);
+			var e2eNonce = encrypt ? targetNode.NextE2ENonce() : new byte[CryptoIdentity.NonceSize];
 
-			return buffer;
+			// Write fixed header [0..106] first so header fields can serve as AEAD Associated Data
+			var headerPrefix = new byte[HeaderSize];
+			headerPrefix[0] = Magic0;
+			headerPrefix[1] = Magic1;
+			headerPrefix[2] = WireVersion;
+			headerPrefix[3] = ttl;
+			headerPrefix[4] = flags;
+			headerPrefix[5] = (byte)type;
+
+			var guidBytes = Guid.Parse(id).ToByteArray();
+			Buffer.BlockCopy(guidBytes, 0, headerPrefix, 6, 16);
+			BinaryPrimitives.WriteUInt64LittleEndian(headerPrefix.AsSpan(22, 8), timestamp);
+
+			var fromBytes = Convert.FromHexString(from);
+			var toBytes = Convert.FromHexString(To);
+			Buffer.BlockCopy(fromBytes, 0, headerPrefix, 30, 32);
+			Buffer.BlockCopy(toBytes, 0, headerPrefix, 62, 32);
+			Buffer.BlockCopy(e2eNonce, 0, headerPrefix, 94, 12);
+
+			if (encrypt) {
+				var aad = BuildAad(headerPrefix);
+				payloadBytes = targetNode.EncryptSessionData(payloadBytes, e2eNonce, aad);
+			}
+
+			if (payloadBytes.Length > MaxPayloadSize) {
+				throw new InvalidOperationException($"Payload size {payloadBytes.Length} exceeds max {MaxPayloadSize}.");
+			}
+
+			BinaryPrimitives.WriteInt32LittleEndian(headerPrefix.AsSpan(106, 4), payloadBytes.Length);
+
+			var packet = new byte[HeaderSize + payloadBytes.Length + CryptoIdentity.SignatureSize];
+			Buffer.BlockCopy(headerPrefix, 0, packet, 0, HeaderSize);
+			Buffer.BlockCopy(payloadBytes, 0, packet, HeaderSize, payloadBytes.Length);
+
+			var signedInputLength = 3 + (HeaderSize + payloadBytes.Length - 4);
+			var signedInput = new byte[signedInputLength];
+			Buffer.BlockCopy(packet, 0, signedInput, 0, 3);
+			Buffer.BlockCopy(packet, 4, signedInput, 3, HeaderSize + payloadBytes.Length - 4);
+
+			var signature = network.Core.Identity.Sign(signedInput);
+			Buffer.BlockCopy(signature, 0, packet, HeaderSize + payloadBytes.Length, CryptoIdentity.SignatureSize);
+
+			data = packet;
+			return data;
 		}
-		
-		private static void AppendIntToBuffer (int data, ref byte[] buffer, ref int index)
+
+		public string ToDebugJson()
 		{
-			Buffer.BlockCopy(EndianBitConverter.GetBytes(data), 
-					0, 
-					buffer, 
-					index, 
-					4);
-			index += 4;
+			if (content != null) {
+				return Json.Serialize(content, indented: true);
+			}
+			return "{}";
 		}
 
-		private static void AppendULongToBuffer (ulong data, ref byte[] buffer, ref int index)
-		{
-			Buffer.BlockCopy(EndianBitConverter.GetBytes(data), 
-					0, 
-					buffer, 
-					index, 
-					8);
-			index += 8;
-		}
-		
-		private static void AppendStringToBuffer (string data, ref byte[] buffer, ref int index)
-		{
-			var bytes = Common.Utils.StringToBytes(data);
-			Buffer.BlockCopy(bytes, 0, buffer, index, bytes.Length);
-			index += bytes.Length;
-		}
-		
-		private static void AppendBytesToBuffer (byte[] data, ref byte[] buffer, ref int index)
-		{
-			Buffer.BlockCopy(data, 0, buffer, index, data.Length);
-			index += data.Length;
-		}
-		
-		private static void AppendByteToBuffer (byte data, ref byte[] buffer, ref int index)
-		{
-			Buffer.SetByte(buffer, index, data);
-			//Buffer.BlockCopy(data, 0, buffer, index, 1);
-			index += 1;
-		}
-		
-		// XXX: Move all this somewhere else!
-	    public static Dictionary<MessageType, Type> MessageTypeToType = new Dictionary<MessageType, Type>()
-	    {
-	        { MessageType.Auth, typeof(AuthInfo) },
-	        { MessageType.AuthReply, typeof(AuthInfo) },
-	        { MessageType.PrivateMessage, typeof(string) },
-	        { MessageType.ChatroomMessage, typeof(ChatMessage) },
-	        { MessageType.MyInfo, typeof(NodeInfo) },
-	        { MessageType.Ready, typeof(string) },
-	        { MessageType.JoinChat, typeof(ChatAction) },
-	        { MessageType.LeaveChat, typeof(ChatAction) },
-	        { MessageType.ConnectionDown, typeof(ConnectionInfo) },
-	        { MessageType.Ping, typeof(ulong) },
-	        { MessageType.Pong, typeof(ulong) },
-	        { MessageType.RequestDirListing, typeof(string) },
-	        { MessageType.RespondDirListing, typeof(SharedDirectoryInfo) },
-	        { MessageType.Ack, typeof(string) },
-	        { MessageType.SearchResult, typeof(SearchResultInfo) },
-	        { MessageType.SearchRequest, typeof(SearchRequestInfo) },
-	        { MessageType.RequestFile, typeof(RequestFileInfo) },
-	        { MessageType.NonCriticalError, typeof(MeshworkError) },
-	        { MessageType.CriticalError, typeof(MeshworkError) },
-	        { MessageType.RequestInfo, typeof(string) },
-	        { MessageType.RequestKey, typeof(string) },
-	        { MessageType.MyKey, typeof(KeyInfo) },
-	        { MessageType.ChatInvite, typeof(ChatInviteInfo) },
-	        // { MessageType.SendFile, typeof(SharedFileInfo) },
-	        { MessageType.AddMemo, typeof(MemoInfo) },
-	        { MessageType.DeleteMemo, typeof(string) },
-	        { MessageType.Hello, typeof(HelloInfo) },
-	        { MessageType.NewSessionKey, typeof(byte[]) },
-	        { MessageType.FileDetails, typeof(SharedFileListing) },
-	        { MessageType.TransportConnect, typeof(string) },
-	        //{ MessageType.TransportDisconnect, null },
-	        //{ MessageType.TransportData, null },
-	        //{ MessageType.TransportErro, null },
-	        { MessageType.RequestAvatar, typeof(string) },
-	        { MessageType.Avatar, typeof(byte[]) },
-	        { MessageType.Test, typeof(string) },
-	        { MessageType.RequestFileDetails, typeof(string) }
-	    };
+		public static readonly Dictionary<MessageType, Type> MessageTypeToType = new Dictionary<MessageType, Type> {
+			{ MessageType.Auth, typeof(AuthInfo) },
+			{ MessageType.AuthReply, typeof(AuthInfo) },
+			{ MessageType.PrivateMessage, typeof(string) },
+			{ MessageType.ChatroomMessage, typeof(ChatMessage) },
+			{ MessageType.MyInfo, typeof(NodeInfo) },
+			{ MessageType.Ready, typeof(string) },
+			{ MessageType.JoinChat, typeof(ChatAction) },
+			{ MessageType.LeaveChat, typeof(ChatAction) },
+			{ MessageType.ConnectionDown, typeof(ConnectionInfo) },
+			{ MessageType.Ping, typeof(ulong) },
+			{ MessageType.Pong, typeof(ulong) },
+			{ MessageType.RequestDirListing, typeof(string) },
+			{ MessageType.RespondDirListing, typeof(SharedDirectoryInfo) },
+			{ MessageType.Ack, typeof(string) },
+			{ MessageType.SearchResult, typeof(SearchResultInfo) },
+			{ MessageType.SearchRequest, typeof(SearchRequestInfo) },
+			{ MessageType.RequestFile, typeof(RequestFileInfo) },
+			{ MessageType.NonCriticalError, typeof(IMeshworkError) },
+			{ MessageType.CriticalError, typeof(IMeshworkError) },
+			{ MessageType.RequestInfo, typeof(string) },
+			{ MessageType.RequestKey, typeof(string) },
+			{ MessageType.MyKey, typeof(KeyInfo) },
+			{ MessageType.ChatInvite, typeof(ChatInviteInfo) },
+			{ MessageType.AddMemo, typeof(MemoInfo) },
+			{ MessageType.DeleteMemo, typeof(string) },
+			{ MessageType.Hello, typeof(HelloInfo) },
+			{ MessageType.NewSessionKey, typeof(byte[]) },
+			{ MessageType.FileDetails, typeof(SharedFileListing) },
+			{ MessageType.TransportConnect, typeof(string) },
+			{ MessageType.TransportData, typeof(TransportDataInfo) },
+			{ MessageType.RequestAvatar, typeof(string) },
+			{ MessageType.Avatar, typeof(byte[]) },
+			{ MessageType.Test, typeof(string) },
+			{ MessageType.RequestFileDetails, typeof(string) },
+			{ MessageType.RequestFileChunk, typeof(RequestFileChunkInfo) },
+			{ MessageType.FileChunkData, typeof(FileChunkDataInfo) }
+		};
 
-		public static bool TypeIsEncrypted (MessageType type)
+		public static bool TypeIsEncrypted(MessageType type)
 		{
-		    if (Network.InsecureMessageTypes.Contains(type) || Network.LocalOnlyMessageTypes.Contains(type) || Network.UnencryptedMessageTypes.Contains(type)) {
+			if (Network.InsecureMessageTypes.Contains(type) ||
+			    Network.LocalOnlyMessageTypes.Contains(type) ||
+			    Network.UnencryptedMessageTypes.Contains(type)) {
 				return false;
 			}
-		    return true;
+			return true;
 		}
-	}	
+	}
 
 	public enum MessageType : byte
 	{
-		Auth                    = 0x00,
-		AuthReply               = 0x01,
-		PrivateMessage          = 0x02,
-		ChatroomMessage         = 0x03,
-		MyInfo                  = 0x04,
-		Ready                   = 0x05,
-		JoinChat                = 0x06,
-		LeaveChat               = 0x07,
-		ConnectionDown          = 0x08,
-		Ping                    = 0x09,
-		Pong                    = 0x0A,
-		RequestDirListing       = 0x0B,
-		RespondDirListing       = 0x0C,
-		Ack	                    = 0x0D,
-		SearchResult            = 0x0E,
-		SearchRequest           = 0x0F,
-		RequestFile	            = 0x10,
-		NonCriticalError        = 0x11,
-		CriticalError           = 0x12,
-		RequestInfo             = 0x13,
-		RequestKey              = 0x14,
-		MyKey                   = 0x15,
-		ChatInvite              = 0x16,
-		//SendFile                = 0x17,
-		AddMemo                 = 0x18,
-		DeleteMemo              = 0x19,
-		Hello                   = 0x1A,
-		NewSessionKey           = 0x1B,
-		FileDetails             = 0x1C,
-		TransportConnect        = 0x1D,
-		//TransportDisconnect	    = 0x1E,
-		//TransportData           = 0x1F,
-		//TransportErro           = 0x20,
-		RequestAvatar           = 0x21,
-		Avatar                  = 0x22,
-		Test                    = 0x23,
-		RequestFileDetails      = 0x24
+		Auth = 0x00,
+		AuthReply = 0x01,
+		PrivateMessage = 0x02,
+		ChatroomMessage = 0x03,
+		MyInfo = 0x04,
+		Ready = 0x05,
+		JoinChat = 0x06,
+		LeaveChat = 0x07,
+		ConnectionDown = 0x08,
+		Ping = 0x09,
+		Pong = 0x0A,
+		RequestDirListing = 0x0B,
+		RespondDirListing = 0x0C,
+		Ack = 0x0D,
+		SearchResult = 0x0E,
+		SearchRequest = 0x0F,
+		RequestFile = 0x10,
+		NonCriticalError = 0x11,
+		CriticalError = 0x12,
+		RequestInfo = 0x13,
+		RequestKey = 0x14,
+		MyKey = 0x15,
+		ChatInvite = 0x16,
+		AddMemo = 0x18,
+		DeleteMemo = 0x19,
+		Hello = 0x1A,
+		NewSessionKey = 0x1B,
+		FileDetails = 0x1C,
+		TransportConnect = 0x1D,
+		TransportData = 0x1E,
+		RequestAvatar = 0x21,
+		Avatar = 0x22,
+		Test = 0x23,
+		RequestFileDetails = 0x24,
+		RequestFileChunk = 0x25,
+		FileChunkData = 0x26
 	}
 }

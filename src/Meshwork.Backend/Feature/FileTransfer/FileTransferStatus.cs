@@ -45,6 +45,9 @@ namespace Meshwork.Backend.Feature.FileTransfer
 		///<summary>User canceled transfer</summary>
 		Canceled,
 
+		///<summary>Transfer failed with an error.</summary>
+		Error,
+
 		///<summary>Transfer completed successfully.</summary>
 		Completed
 	}

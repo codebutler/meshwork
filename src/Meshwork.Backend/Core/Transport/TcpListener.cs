@@ -11,96 +11,128 @@ using System;
 using System.Net;
 using System.Net.Sockets;
 using System.Threading;
+using System.Threading.Tasks;
 
 namespace Meshwork.Backend.Core.Transport
 {
 	public class TcpTransportListener : ITransportListener
 	{
-		int port;
-		TcpListener listener;
-		Thread listenThread;
+		private int port;
+		private TcpListener listener;
+		private CancellationTokenSource cts;
+		private Task listenTask;
+		private readonly Core core;
 
-	    private readonly Core core;
-
-		public TcpTransportListener (Core core, int port)
+		public TcpTransportListener(Core core, int port)
 		{
-		    this.core = core;
+			this.core = core;
 			this.port = port;
 		}
 
-		public void StartListening ()
+		public int LocalPort {
+			get {
+				if (listener?.LocalEndpoint is IPEndPoint ep) {
+					return ep.Port;
+				}
+				return port;
+			}
+		}
+
+		public void StartListening()
 		{
-			if (listener != null || listenThread != null)
+			if (listener != null) {
 				throw new InvalidOperationException("Already started");
-			
+			}
+
 			if (Common.Utils.SupportsIPv6) {
 				listener = new TcpListener(IPAddress.IPv6Any, port);
+				try {
+					listener.Server.DualMode = true;
+				} catch {
+					// Fallback if dual mode is unsupported
+				}
 			} else {
 				listener = new TcpListener(IPAddress.Any, port);
 			}
 
-			listener.Start ();
-
-			listenThread = new Thread(Listen);
-			listenThread.Start();
+			listener.Start();
+			cts = new CancellationTokenSource();
+			listenTask = Task.Run(() => ListenAsync(cts.Token));
 		}
 
-		public void StopListening ()
+		public void StopListening()
 		{
-			if (listenThread != null) {
-				listenThread.Abort ();
-				listenThread = null;
+			try {
+				cts?.Cancel();
+			} catch {
+				// Ignore
 			}
+
 			if (listener != null) {
-				listener.Stop();
+				try {
+					listener.Stop();
+				} catch {
+					// Ignore
+				}
 				listener = null;
 			}
+
+			try {
+				listenTask?.Wait(TimeSpan.FromSeconds(2));
+			} catch {
+				// Ignore
+			}
+
+			cts?.Dispose();
+			cts = null;
+			listenTask = null;
 		}
 
 		public int Port {
-			get {
-				return port;
-			}
+			get => port;
 			set {
-				port = value;				
+				if (port == value) {
+					return;
+				}
+				port = value;
 				if (Listening) {
 					StopListening();
 					StartListening();
 				}
 			}
 		}
-		
-		public bool Listening {
-			get {
-				return (listener != null  || listenThread != null);
-			}
-		}
-		
-		private void Listen ()
+
+		public bool Listening => listener != null;
+
+		private async Task ListenAsync(CancellationToken ct)
 		{
 			try {
-				while (true) {
-					var socket = listener.AcceptSocket();
-					try {
-						ITransport transport = new TcpTransport(core, socket);
-						LoggingService.LogInfo("New incoming transport: {0}.", transport.ToString());
-						core.TransportManager.Add(transport);
-						// TransportManager will take care of this 
-						// connection now
-					} catch (Exception ex) {
-						LoggingService.LogError(ex.ToString());
-					}
+				while (!ct.IsCancellationRequested && listener != null) {
+					var socket = await listener.AcceptSocketAsync(ct).ConfigureAwait(false);
+					_ = Task.Run(() => {
+						try {
+							ITransport transport = new TcpTransport(core, socket);
+							LoggingService.LogInfo("New incoming transport: {0}.", transport.ToString());
+							core.TransportManager.Add(transport);
+						} catch (Exception ex) {
+							LoggingService.LogError(ex.ToString());
+						}
+					}, ct);
 				}
-			} catch (ThreadAbortException) {
-				// Someone called StopListening(), that's OK...
-			}  catch (Exception ex) {
-				LoggingService.LogError("Error in TcpListener.Listen()", ex);
+			} catch (OperationCanceledException) {
+				// Expected on StopListening()
+			} catch (ObjectDisposedException) {
+				// Expected on StopListening()
+			} catch (SocketException) when (ct.IsCancellationRequested) {
+				// Expected on StopListening()
+			} catch (Exception ex) {
+				LoggingService.LogError("Error in TcpTransportListener.ListenAsync()", ex);
 			}
 		}
 
-		public override string ToString ()
+		public override string ToString()
 		{
-			return $"TCP listener on port {port}";
+			return $"TCP listener on port {LocalPort}";
 		}
 	}
 }
