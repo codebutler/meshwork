@@ -2,7 +2,7 @@ name: Deploy Web Client to GitHub Pages
 
 on:
   push:
-    branches: [master]
+    branches: [master, gh-pages]
   workflow_dispatch:
 
 permissions:
@@ -18,8 +18,10 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout
+      - name: Checkout master
         uses: actions/checkout@v4
+        with:
+          ref: master
 
       - name: Setup .NET 11
         uses: actions/setup-dotnet@v4
@@ -32,8 +34,17 @@ jobs:
       - name: Publish Browser WebAssembly app
         run: dotnet publish src/Meshwork.Client.Avalonia.Browser/Meshwork.Client.Avalonia.Browser.csproj -c Release -o publish
 
-      - name: Ensure .nojekyll exists for _framework and _content directories
-        run: touch publish/wwwroot/.nojekyll
+      - name: Checkout legacy website from gh-pages
+        uses: actions/checkout@v4
+        with:
+          ref: gh-pages
+          path: site
+
+      - name: Assemble combined site (legacy site at / and web client at /app/)
+        run: |
+          rm -rf site/.git site/app
+          cp -r publish/wwwroot site/app
+          touch site/.nojekyll
 
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v5
@@ -41,7 +52,7 @@ jobs:
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
         with:
-          path: publish/wwwroot
+          path: site
 
   deploy:
     environment:
