@@ -36,10 +36,9 @@ internal static class Program
             }
 
             var avatars = new AvaloniaAvatarManager();
-            var core = new Core(settings, new CrossPlatformService())
+            var core = new Core(settings, new CrossPlatformService(), new BrowserWebRtcAdapter())
             {
-                AvatarManager = avatars,
-                WebRtcAdapter = new BrowserWebRtcAdapter()
+                AvatarManager = avatars
             };
             core.Start();
             return new MainViewModel(core, settings, avatars, ownsCore: true);

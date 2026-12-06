@@ -2,6 +2,7 @@
   <PropertyGroup>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
+    <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
     <RootNamespace>Meshwork.Client.Avalonia</RootNamespace>
     <AssemblyName>Meshwork.Client.Avalonia</AssemblyName>
   </PropertyGroup>

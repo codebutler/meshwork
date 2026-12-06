@@ -31,10 +31,12 @@ public partial class App : Application
         else if (ApplicationLifetime is ISingleViewApplicationLifetime singleView)
         {
             var vm = (ViewModelFactory ?? (() => new MainViewModel()))();
-            singleView.MainView = new MainView
+            var view = new MainView
             {
                 DataContext = vm
             };
+            view.DetachedFromVisualTree += (_, _) => vm.Dispose();
+            singleView.MainView = view;
         }
 
         base.OnFrameworkInitializationCompleted();

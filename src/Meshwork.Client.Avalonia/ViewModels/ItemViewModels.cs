@@ -2,6 +2,7 @@ using System;
 using System.Collections.ObjectModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using Meshwork.Backend.Core;
+using Meshwork.Backend.Core.Transport.WebRtc;
 using Meshwork.Backend.Feature.FileBrowsing.Filesystem;
 using Meshwork.Backend.Feature.FileSearch;
 using Meshwork.Backend.Feature.FileTransfer;
@@ -21,7 +22,10 @@ public sealed record ChatRoomListEntry(
     int UserCount,
     bool HasPassword,
     bool InRoom,
-    ChatRoom RoomRef);
+    ChatRoom RoomRef)
+{
+    public string ProtectedText => HasPassword ? "Yes" : "No";
+}
 
 public sealed record PeerSummaryItem(
     string NodeId,
@@ -40,11 +44,16 @@ public sealed partial class ChatConversationItem : ObservableObject
     public string Kind { get; init; } = "Room"; // "Room" or "DM"
     public ChatRoom? RoomRef { get; init; }
     public Node? DirectNodeRef { get; init; }
+    public bool IsRoom => RoomRef != null;
 
     [ObservableProperty]
     private string subtitle = string.Empty;
 
+    [ObservableProperty]
+    private bool isActive;
+
     public ObservableCollection<ChatMessageEntry> Messages { get; } = new();
+    public ObservableCollection<string> RoomMembers { get; } = new();
 }
 
 public sealed record ChatMessageEntry(
@@ -134,7 +143,8 @@ public sealed partial class TransferItemViewModel : ObservableObject
         DownSpeedText = $"{FormatBytes((long)TransferRef.TotalDownloadSpeed)}/s";
         UpSpeedText = $"{FormatBytes((long)TransferRef.TotalUploadSpeed)}/s";
         SpeedSummary = $"DL {DownSpeedText} | UL {UpSpeedText}";
-        PeerSummary = $"{TransferRef.Peers?.Length ?? 0} peer(s) • {FormatBytes((long)TransferRef.BytesDownloaded)} / {FormatBytes(TransferRef.File?.Size ?? 0)}";
+        var transferredBytes = IsDownload ? (long)TransferRef.BytesDownloaded : (long)TransferRef.BytesUploaded;
+        PeerSummary = $"{TransferRef.Peers?.Length ?? 0} peer(s) • {FormatBytes(transferredBytes)} / {FormatBytes(TransferRef.File?.Size ?? 0)}";
     }
 
     public static string FormatBytes(long bytes)
@@ -180,7 +190,11 @@ public sealed record LanPeerItemViewModel(
 public sealed record SignalingRelayItemViewModel(
     string Name,
     string Kind,
-    bool IsConnected);
+    bool IsConnected,
+    ISignalingRelay RelayRef)
+{
+    public string StatusText => IsConnected ? "Connected" : "Disconnected";
+}
 
 public sealed record PacketLogEntry(
     string TimestampText,

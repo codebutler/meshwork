@@ -31,6 +31,7 @@ namespace Meshwork.Backend.Core.Transport.WebRtc
     public sealed class SignalingEnvelope
     {
         public string MessageId { get; set; }
+        public string SessionId { get; set; }
         public string Kind { get; set; } // "announce", "offer", "answer", "ice"
         public string SenderNodeId { get; set; }
         public string TargetNodeId { get; set; }
@@ -46,6 +47,7 @@ namespace Meshwork.Backend.Core.Transport.WebRtc
         {
             var canonical = Json.Serialize(new object[] {
                 MessageId ?? string.Empty,
+                SessionId ?? string.Empty,
                 Kind ?? string.Empty,
                 SenderNodeId ?? string.Empty,
                 TargetNodeId ?? string.Empty,
@@ -649,6 +651,7 @@ namespace Meshwork.Backend.Core.Transport.WebRtc
         private readonly List<ISignalingRelay> relays = new List<ISignalingRelay>();
         private readonly ConcurrentDictionary<string, Network> topicToNetwork = new ConcurrentDictionary<string, Network>(StringComparer.OrdinalIgnoreCase);
         private readonly ConcurrentDictionary<string, IWebRtcPeerConnection> activeNegotiations = new ConcurrentDictionary<string, IWebRtcPeerConnection>();
+        private readonly ConcurrentDictionary<string, string> activeSessionIds = new ConcurrentDictionary<string, string>();
         private readonly ConcurrentDictionary<string, WebRtcTransport> activeTransports = new ConcurrentDictionary<string, WebRtcTransport>();
         private readonly ConcurrentDictionary<string, List<SignalingEnvelope>> pendingIceCandidates = new ConcurrentDictionary<string, List<SignalingEnvelope>>();
         private readonly MessageIdCollection seenEnvelopeIds = new MessageIdCollection();
@@ -833,13 +836,17 @@ namespace Meshwork.Backend.Core.Transport.WebRtc
 
         private void CleanupPeerSession(string key, IWebRtcPeerConnection peer, WebRtcTransport transport)
         {
+            string removedSessionId = null;
             if (activeNegotiations.TryGetValue(key, out var curPeer) && ReferenceEquals(curPeer, peer)) {
                 activeNegotiations.TryRemove(key, out _);
+                activeSessionIds.TryRemove(key, out removedSessionId);
             }
             if (activeTransports.TryGetValue(key, out var curTransport) && ReferenceEquals(curTransport, transport)) {
                 activeTransports.TryRemove(key, out _);
             }
-            pendingIceCandidates.TryRemove(key, out _);
+            if (!string.IsNullOrEmpty(removedSessionId)) {
+                pendingIceCandidates.TryRemove($"{key}:{removedSessionId}", out _);
+            }
         }
 
         private async Task InitiatePeerConnectionCoreAsync(Network network, string targetNodeId, CancellationToken ct = default)
@@ -856,10 +863,12 @@ namespace Meshwork.Backend.Core.Transport.WebRtc
                 return;
             }
 
+            var sessionId = Guid.NewGuid().ToString("N");
             var peer = core.WebRtcAdapter.CreatePeerConnection(isOfferer: true, targetNodeId, IceServers);
             activeNegotiations[key] = peer;
+            activeSessionIds[key] = sessionId;
 
-            var localIce = AttachLocalIceBuffer(peer, network, targetNodeId);
+            var localIce = AttachLocalIceBuffer(peer, network, targetNodeId, sessionId);
 
             var transport = new WebRtcTransport(peer, incoming: false, ConnectionType.NodeConnection, targetNodeId);
             activeTransports[key] = transport;
@@ -871,6 +880,7 @@ namespace Meshwork.Backend.Core.Transport.WebRtc
             try {
                 var offerSdp = await peer.CreateOfferAsync(ct).ConfigureAwait(false);
                 await PublishEnvelopeAsync(network, new SignalingEnvelope {
+                    SessionId = sessionId,
                     Kind = "offer",
                     TargetNodeId = targetNodeId,
                     Sdp = offerSdp
@@ -887,11 +897,12 @@ namespace Meshwork.Backend.Core.Transport.WebRtc
             }
         }
 
-        private PendingLocalIceBuffer AttachLocalIceBuffer(IWebRtcPeerConnection peer, Network network, string targetNodeId)
+        private PendingLocalIceBuffer AttachLocalIceBuffer(IWebRtcPeerConnection peer, Network network, string targetNodeId, string sessionId)
         {
             var buffer = new PendingLocalIceBuffer(this, network);
             peer.LocalIceCandidateGenerated += (candidate, mid, mline) => {
                 buffer.OnCandidate(new SignalingEnvelope {
+                    SessionId = sessionId,
                     Kind = "ice",
                     TargetNodeId = targetNodeId,
                     Candidate = candidate,
@@ -1019,13 +1030,20 @@ namespace Meshwork.Backend.Core.Transport.WebRtc
                             if (string.CompareOrdinal(core.MyNodeID, env.SenderNodeId) < 0) {
                                 break; // Our outbound offer wins tie-breaker
                             }
-                            existingPeer.Dispose();
+                            if (activeTransports.TryRemove(key, out var existingTransport)) {
+                                try { existingTransport.Disconnect(); } catch { }
+                            }
+                            activeNegotiations.TryRemove(key, out _);
+                            activeSessionIds.TryRemove(key, out _);
+                            try { existingPeer.Dispose(); } catch { }
                         }
 
+                        var sessionId = string.IsNullOrEmpty(env.SessionId) ? Guid.NewGuid().ToString("N") : env.SessionId;
                         var peer = core.WebRtcAdapter.CreatePeerConnection(isOfferer: false, env.SenderNodeId, IceServers);
                         activeNegotiations[key] = peer;
+                        activeSessionIds[key] = sessionId;
 
-                        var localIce = AttachLocalIceBuffer(peer, network, env.SenderNodeId);
+                        var localIce = AttachLocalIceBuffer(peer, network, env.SenderNodeId, sessionId);
 
                         var transport = new WebRtcTransport(peer, incoming: true, ConnectionType.NodeConnection, env.SenderNodeId) {
                             Network = network
@@ -1045,6 +1063,7 @@ namespace Meshwork.Backend.Core.Transport.WebRtc
                         try {
                             var answerSdp = await peer.CreateAnswerAsync(env.Sdp).ConfigureAwait(false);
                             await PublishEnvelopeAsync(network, new SignalingEnvelope {
+                                SessionId = sessionId,
                                 Kind = "answer",
                                 TargetNodeId = env.SenderNodeId,
                                 Sdp = answerSdp
@@ -1052,7 +1071,7 @@ namespace Meshwork.Backend.Core.Transport.WebRtc
 
                             await localIce.FlushAndEnableImmediateAsync(CancellationToken.None).ConfigureAwait(false);
 
-                            if (pendingIceCandidates.TryRemove(key, out var earlyRemoteIce)) {
+                            if (pendingIceCandidates.TryRemove($"{key}:{sessionId}", out var earlyRemoteIce)) {
                                 foreach (var ice in earlyRemoteIce) {
                                     await peer.AddIceCandidateAsync(ice.Candidate, ice.SdpMid, ice.SdpMLineIndex).ConfigureAwait(false);
                                 }
@@ -1072,8 +1091,15 @@ namespace Meshwork.Backend.Core.Transport.WebRtc
 
                     case "answer": {
                         if (activeNegotiations.TryGetValue(key, out var peer)) {
+                            activeSessionIds.TryGetValue(key, out var currentSessionId);
+                            if (!string.IsNullOrEmpty(currentSessionId) &&
+                                !string.IsNullOrEmpty(env.SessionId) &&
+                                !string.Equals(env.SessionId, currentSessionId, StringComparison.Ordinal)) {
+                                break; // Ignore stale answer from a superseded glare attempt
+                            }
                             await peer.SetRemoteAnswerAsync(env.Sdp).ConfigureAwait(false);
-                            if (pendingIceCandidates.TryRemove(key, out var earlyRemoteIce)) {
+                            var iceBucketKey = $"{key}:{currentSessionId ?? env.SessionId ?? string.Empty}";
+                            if (pendingIceCandidates.TryRemove(iceBucketKey, out var earlyRemoteIce)) {
                                 foreach (var ice in earlyRemoteIce) {
                                     await peer.AddIceCandidateAsync(ice.Candidate, ice.SdpMid, ice.SdpMLineIndex).ConfigureAwait(false);
                                 }
@@ -1083,11 +1109,18 @@ namespace Meshwork.Backend.Core.Transport.WebRtc
                     }
 
                     case "ice": {
-                        if (activeNegotiations.TryGetValue(key, out var peer)) {
+                        if (activeNegotiations.TryGetValue(key, out var peer) &&
+                            (!activeSessionIds.TryGetValue(key, out var currentSessionId) ||
+                             string.IsNullOrEmpty(env.SessionId) ||
+                             string.Equals(env.SessionId, currentSessionId, StringComparison.Ordinal))) {
                             await peer.AddIceCandidateAsync(env.Candidate, env.SdpMid, env.SdpMLineIndex).ConfigureAwait(false);
                         } else {
-                            var list = pendingIceCandidates.GetOrAdd(key, _ => new List<SignalingEnvelope>());
-                            list.Add(env);
+                            // Buffer ICE candidates keyed by session so candidates arriving before a glare-winning offer are preserved
+                            var iceBucketKey = $"{key}:{env.SessionId ?? string.Empty}";
+                            var list = pendingIceCandidates.GetOrAdd(iceBucketKey, _ => new List<SignalingEnvelope>());
+                            if (list.Count < 64) {
+                                list.Add(env);
+                            }
                         }
                         break;
                     }

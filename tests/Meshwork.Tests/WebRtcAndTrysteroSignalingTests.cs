@@ -1,5 +1,8 @@
 using System;
 using System.Net;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
 using System.Threading.Tasks;
 using Meshwork.Backend.Core;
 using Meshwork.Backend.Core.Transport.WebRtc;
@@ -104,5 +107,120 @@ public class WebRtcAndTrysteroSignalingTests
         var bobNode = alice.Network.GetNode(bob.Core.MyNodeID);
         alice.Network.SendPrivateMessage(bobNode, "Hello via SIPSorcery WebRTC DataChannel!");
         Assert.Equal("Hello via SIPSorcery WebRTC DataChannel!", await dmTcs.Task.WaitAsync(TimeSpan.FromSeconds(10)));
+    }
+
+    [Fact]
+    public async Task SipSorceryWebRtcResolvesSimultaneousOfferGlareCleanly()
+    {
+        using var alice = new TestNodeHarness("GlareAlice", "GlareMesh", new SipSorceryWebRtcAdapter(IPAddress.Loopback));
+        using var bob = new TestNodeHarness("GlareBob", "GlareMesh", new SipSorceryWebRtcAdapter(IPAddress.Loopback));
+
+        TestNodeHarness.MutualTrust(alice, bob, allowAutoConnect: false);
+
+        alice.Core.SignalingService.IceServers = Array.Empty<string>();
+        bob.Core.SignalingService.IceServers = Array.Empty<string>();
+
+        var hub = new InMemorySignalingHub();
+        alice.Core.SignalingService.AddRelay(new InMemorySignalingRelay(hub, "glare-hub-a"));
+        bob.Core.SignalingService.AddRelay(new InMemorySignalingRelay(hub, "glare-hub-b"));
+
+        await alice.Core.SignalingService.StartAsync();
+        await bob.Core.SignalingService.StartAsync();
+        await alice.Core.SignalingService.RegisterNetworkAsync(alice.Network);
+        await bob.Core.SignalingService.RegisterNetworkAsync(bob.Network);
+
+        // Force simultaneous glare: BOTH peers initiate outbound offers to each other at once!
+        await Task.WhenAll(
+            alice.Core.SignalingService.InitiatePeerConnectionAsync(alice.Network, bob.Core.MyNodeID),
+            bob.Core.SignalingService.InitiatePeerConnectionAsync(bob.Network, alice.Core.MyNodeID));
+
+        await TestNodeHarness.WaitUntilAsync(
+            () => TestNodeHarness.IsE2EReady(alice.Network, bob.Core.MyNodeID) &&
+                  TestNodeHarness.IsE2EReady(bob.Network, alice.Core.MyNodeID),
+            timeoutMs: 15000,
+            timeoutMessage: "Simultaneous WebRTC glare did not resolve to an encrypted E2E connection.");
+    }
+
+    [Fact]
+    public void Bip340SchnorrAndNostrNip01EventSigningVerifyCorrectly()
+    {
+        var privKey = Bip340Schnorr.GeneratePrivateKey();
+        var pubKey = Bip340Schnorr.GetPublicKeyXOnly(privKey);
+        var msgHash = SHA256.HashData(Encoding.UTF8.GetBytes("meshwork-bip340-vector"));
+
+        var sig = Bip340Schnorr.Sign(privKey, msgHash);
+        Assert.Equal(64, sig.Length);
+        Assert.True(Bip340Schnorr.Verify(pubKey, msgHash, sig));
+
+        // Tamper signature -> must reject
+        var badSig = (byte[])sig.Clone();
+        badSig[0] ^= 0x80;
+        Assert.False(Bip340Schnorr.Verify(pubKey, msgHash, badSig));
+
+        // Tamper message -> must reject
+        var badMsg = (byte[])msgHash.Clone();
+        badMsg[^1] ^= 0x01;
+        Assert.False(Bip340Schnorr.Verify(pubKey, badMsg, sig));
+
+        // Build full NIP-01 EVENT frame with base64 '+' character (must NOT be \u002B-escaped!)
+        var topic = TrysteroSignalingService.ComputeBlindTopic("test-network-id");
+        var content = "a+b/c=d==";
+        var built = NostrSignalingRelay.BuildSignedNip01Event(topic, content, privKey, createdAtUnix: 1700000000);
+
+        Assert.Contains("\"a+b/c=d==\"", built.EventMessageJson);
+        Assert.DoesNotContain("\\u002B", built.EventMessageJson, StringComparison.OrdinalIgnoreCase);
+
+        // Verify BIP-340 signature over the NIP-01 event id
+        var idBytes = Convert.FromHexString(built.IdHex);
+        var sigBytes = Convert.FromHexString(built.SigHex);
+        Assert.True(Bip340Schnorr.Verify(pubKey, idBytes, sigBytes));
+
+        // Verify JSON structure ["EVENT", { id, pubkey, created_at, kind, tags, content, sig }]
+        using var doc = JsonDocument.Parse(built.EventMessageJson);
+        Assert.Equal("EVENT", doc.RootElement[0].GetString());
+        Assert.Equal(built.IdHex, doc.RootElement[1].GetProperty("id").GetString());
+        Assert.Equal(built.PubKeyHex, doc.RootElement[1].GetProperty("pubkey").GetString());
+        Assert.Equal(built.SigHex, doc.RootElement[1].GetProperty("sig").GetString());
+    }
+
+    [Fact]
+    public void WebTorrentTrackerInfoHashIsExactly20Latin1Bytes()
+    {
+        var topic = TrysteroSignalingService.ComputeBlindTopic("my-secret-mesh");
+        var infoHash = WebTorrentTrackerRelay.ToTrackerInfoHash20(topic);
+        Assert.Equal(20, infoHash.Length);
+        Assert.Equal(20, Encoding.Latin1.GetByteCount(infoHash));
+        Assert.Equal(infoHash, WebTorrentTrackerRelay.ToTrackerInfoHash20(topic));
+    }
+
+    [Fact]
+    public void LanDiscoveryRejectsReplayedStaleTimestampBeacon()
+    {
+        using var alice = new TestNodeHarness("LanReplayAlice", networkName: "LanReplayNet");
+        using var bob = new TestNodeHarness("LanReplayBob", networkName: "LanReplayNet");
+
+        // Older beacon at port 17332 from 192.168.1.50
+        var olderBeacon = alice.Core.LanDiscovery.CreateSignedBeacon(alice.Network, 17332);
+        var olderBytes = Encoding.UTF8.GetBytes(Meshwork.Common.Serialization.Json.Serialize(olderBeacon));
+
+        System.Threading.Thread.Sleep(15);
+
+        // Newer beacon at port 18444 from 192.168.1.99
+        var newerBeacon = alice.Core.LanDiscovery.CreateSignedBeacon(alice.Network, 18444);
+        Assert.True(newerBeacon.TimestampMs > olderBeacon.TimestampMs);
+        var newerBytes = Encoding.UTF8.GetBytes(Meshwork.Common.Serialization.Json.Serialize(newerBeacon));
+
+        var accepted = bob.Core.LanDiscovery.ProcessBeaconBytes(newerBytes, IPAddress.Parse("192.168.1.99"));
+        Assert.NotNull(accepted);
+        Assert.Equal(18444, accepted!.Port);
+        Assert.Equal(IPAddress.Parse("192.168.1.99"), accepted.Address);
+
+        // Replaying the older signed beacon must be rejected (cannot hijack IP/port back to .50:17332)
+        var replayed = bob.Core.LanDiscovery.ProcessBeaconBytes(olderBytes, IPAddress.Parse("192.168.1.50"));
+        Assert.Null(replayed);
+
+        var current = Assert.Single(bob.Core.LanDiscovery.DiscoveredPeers);
+        Assert.Equal(18444, current.Port);
+        Assert.Equal(IPAddress.Parse("192.168.1.99"), current.Address);
     }
 }

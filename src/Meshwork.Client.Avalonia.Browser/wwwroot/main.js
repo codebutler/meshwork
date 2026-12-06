@@ -25,7 +25,7 @@ const meshworkWebRtc = {
         const iceUrls = JSON.parse(iceServersJson || '[]');
         const iceServers = iceUrls.map(urls => ({ urls }));
         const pc = new RTCPeerConnection({ iceServers });
-        const entry = { pc, dc: null };
+        const entry = { pc, dc: null, remoteDescriptionSet: false, pendingCandidates: [] };
         peers.set(peerId, entry);
 
         pc.onicecandidate = (ev) => {
@@ -40,7 +40,8 @@ const meshworkWebRtc = {
         };
 
         pc.onconnectionstatechange = () => {
-            if (pc.connectionState === 'failed' || pc.connectionState === 'closed' || pc.connectionState === 'disconnected') {
+            // Only treat 'failed' and 'closed' as terminal; 'disconnected' can be transient during ICE restart.
+            if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
                 exportsRef?.Meshwork?.Client?.Avalonia?.Browser?.BrowserWebRtcAdapter?.OnDataChannelClosed(peerId, pc.connectionState);
             }
         };
@@ -50,6 +51,18 @@ const meshworkWebRtc = {
             wireDataChannel(peerId, dc);
         } else {
             pc.ondatachannel = (ev) => wireDataChannel(peerId, ev.channel);
+        }
+    },
+
+    async flushPendingCandidates(entry) {
+        if (!entry || !entry.remoteDescriptionSet || entry.pendingCandidates.length === 0) return;
+        const queued = entry.pendingCandidates.splice(0, entry.pendingCandidates.length);
+        for (const candidate of queued) {
+            try {
+                await entry.pc.addIceCandidate(candidate);
+            } catch {
+                // Ignore late/invalid queued candidates
+            }
         }
     },
 
@@ -65,6 +78,8 @@ const meshworkWebRtc = {
         const entry = peers.get(peerId);
         if (!entry) throw new Error('Peer not found: ' + peerId);
         await entry.pc.setRemoteDescription({ type: 'offer', sdp: remoteOfferSdp });
+        entry.remoteDescriptionSet = true;
+        await this.flushPendingCandidates(entry);
         const answer = await entry.pc.createAnswer();
         await entry.pc.setLocalDescription(answer);
         return answer.sdp || '';
@@ -74,23 +89,31 @@ const meshworkWebRtc = {
         const entry = peers.get(peerId);
         if (!entry) throw new Error('Peer not found: ' + peerId);
         await entry.pc.setRemoteDescription({ type: 'answer', sdp: remoteAnswerSdp });
+        entry.remoteDescriptionSet = true;
+        await this.flushPendingCandidates(entry);
     },
 
     async addIceCandidate(peerId, candidate, sdpMid, sdpMLineIndex) {
         const entry = peers.get(peerId);
         if (!entry || !candidate) return;
-        await entry.pc.addIceCandidate({
+        const init = {
             candidate,
             sdpMid: sdpMid || null,
             sdpMLineIndex: sdpMLineIndex >= 0 ? sdpMLineIndex : null
-        });
+        };
+        if (!entry.remoteDescriptionSet) {
+            entry.pendingCandidates.push(init);
+            return;
+        }
+        await entry.pc.addIceCandidate(init);
     },
 
     sendData(peerId, data) {
         const entry = peers.get(peerId);
-        if (entry?.dc && entry.dc.readyState === 'open') {
-            entry.dc.send(data);
+        if (!entry?.dc || entry.dc.readyState !== 'open') {
+            throw new Error('DataChannel is not open for peer: ' + peerId);
         }
+        entry.dc.send(data);
     },
 
     closePeer(peerId) {

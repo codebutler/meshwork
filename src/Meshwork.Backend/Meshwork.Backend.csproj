@@ -10,6 +10,9 @@
     <PackageReference Include="SIPSorcery" Version="10.0.21" />
   </ItemGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="Meshwork.Tests" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="..\Meshwork.Common\Meshwork.Common.csproj" />
     <ProjectReference Include="..\Meshwork.Library.CRC\Meshwork.Library.CRC.csproj" />
     <ProjectReference Include="..\Meshwork.Library.Hyena\Meshwork.Library.Hyena.csproj" />

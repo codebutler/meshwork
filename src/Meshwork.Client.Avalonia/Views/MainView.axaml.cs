@@ -1,6 +1,9 @@
+using System;
+using System.Threading.Tasks;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
+using Avalonia.Platform.Storage;
 using Meshwork.Client.Avalonia.ViewModels;
 
 namespace Meshwork.Client.Avalonia.Views;
@@ -34,11 +37,84 @@ public partial class MainView : UserControl
             return;
         }
 
-        var clipboard = TopLevel.GetTopLevel(this)?.Clipboard;
-        if (clipboard != null && !string.IsNullOrEmpty(vm.MyInviteUri))
+        try
         {
-            await clipboard.SetTextAsync(vm.MyInviteUri);
-            vm.StatusBanner = "Copied invite URI to clipboard.";
+            var clipboard = TopLevel.GetTopLevel(this)?.Clipboard;
+            if (clipboard != null && !string.IsNullOrEmpty(vm.MyInviteUri))
+            {
+                await clipboard.SetTextAsync(vm.MyInviteUri);
+                vm.StatusBanner = "Copied invite URI to clipboard.";
+            }
+            else
+            {
+                vm.StatusBanner = "Clipboard is not available on this platform.";
+            }
+        }
+        catch (Exception ex)
+        {
+            vm.StatusBanner = $"Clipboard copy failed: {ex.Message}";
+        }
+    }
+
+    private async Task<string?> PickFolderPathAsync(string title)
+    {
+        var storage = TopLevel.GetTopLevel(this)?.StorageProvider;
+        if (storage == null || !storage.CanPickFolder)
+        {
+            return null;
+        }
+
+        var picked = await storage.OpenFolderPickerAsync(new FolderPickerOpenOptions
+        {
+            Title = title,
+            AllowMultiple = false
+        });
+        return picked.Count > 0 ? picked[0].TryGetLocalPath() : null;
+    }
+
+    private async void OnBrowseDownloadDirClick(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is not MainViewModel vm) return;
+        try
+        {
+            var path = await PickFolderPathAsync("Select Completed Downloads Folder");
+            if (!string.IsNullOrEmpty(path)) vm.SettingsDownloadDir = path;
+        }
+        catch (Exception ex)
+        {
+            vm.StatusBanner = $"Folder picker failed: {ex.Message}";
+        }
+    }
+
+    private async void OnBrowseIncompleteDirClick(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is not MainViewModel vm) return;
+        try
+        {
+            var path = await PickFolderPathAsync("Select Incomplete Downloads Folder");
+            if (!string.IsNullOrEmpty(path)) vm.SettingsIncompleteDir = path;
+        }
+        catch (Exception ex)
+        {
+            vm.StatusBanner = $"Folder picker failed: {ex.Message}";
+        }
+    }
+
+    private async void OnBrowseSharedFolderClick(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is not MainViewModel vm) return;
+        try
+        {
+            var path = await PickFolderPathAsync("Select Folder to Share");
+            if (!string.IsNullOrEmpty(path))
+            {
+                vm.NewSharedFolderPath = path;
+                vm.AddSharedFolderCommand.Execute(null);
+            }
+        }
+        catch (Exception ex)
+        {
+            vm.StatusBanner = $"Folder picker failed: {ex.Message}";
         }
     }
 

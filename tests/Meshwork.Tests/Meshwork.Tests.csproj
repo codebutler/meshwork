@@ -23,6 +23,7 @@
     <ProjectReference Include="..\..\src\Meshwork.Library.Stun\Meshwork.Library.Stun.csproj" />
     <ProjectReference Include="..\..\src\Meshwork.Platform\Meshwork.Platform.csproj" />
     <ProjectReference Include="..\..\src\Meshwork.Backend\Meshwork.Backend.csproj" />
+    <ProjectReference Include="..\..\src\Meshwork.Client.ConsoleClient\Meshwork.Client.ConsoleClient.csproj" />
     <ProjectReference Include="..\..\src\Meshwork.Client.Avalonia\Meshwork.Client.Avalonia.csproj" />
   </ItemGroup>
 </Project>

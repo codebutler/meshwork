@@ -71,7 +71,10 @@ namespace Meshwork.Backend.Core
 
 		public bool ReadySent => readySent;
 
-		public double Latency => latency;
+		public double Latency {
+			get => latency;
+			internal set => latency = value;
+		}
 
 		public Node NodeLocal {
 			get => transport.Network.LocalNode;
