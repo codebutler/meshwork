@@ -10,6 +10,7 @@ using Avalonia.Threading;
 using Meshwork.Backend.Core;
 using Meshwork.Client.Avalonia;
 using Meshwork.Client.Avalonia.Controls;
+using Meshwork.Client.Avalonia.Services;
 using Meshwork.Client.Avalonia.ViewModels;
 using Meshwork.Client.Avalonia.Views;
 using Xunit;
@@ -201,5 +202,26 @@ public class AvaloniaUiHeadlessTests
         Assert.Contains("Disconnected", vm.StatusBanner);
 
         window.Close();
+    }
+
+    [Fact]
+    public void BrowserSettingsPersistAndReloadViaCustomSaveHandler()
+    {
+        string? stored = null;
+        var initial = AvaloniaSettings.LoadBrowserOrDefault(null, json => stored = json);
+        Assert.False(string.IsNullOrWhiteSpace(stored));
+        Assert.False(string.IsNullOrWhiteSpace(initial.PrivateKey));
+        Assert.Equal(-1, initial.TcpListenPort);
+
+        initial.NickName = "SavedBrowserNode";
+        var friendId = CryptoIdentity.Generate().NodeId;
+        initial.Networks[0].TrustedNodes[friendId] = new TrustedNodeInfo(new PublicKey("DesktopFriend", friendId));
+        initial.SaveSettings();
+
+        var reloaded = AvaloniaSettings.LoadBrowserOrDefault(stored, json => stored = json);
+        Assert.Equal(initial.PrivateKey, reloaded.PrivateKey);
+        Assert.Equal("SavedBrowserNode", reloaded.NickName);
+        Assert.False(reloaded.FirstRun);
+        Assert.True(reloaded.Networks[0].TrustedNodes.ContainsKey(friendId));
     }
 }

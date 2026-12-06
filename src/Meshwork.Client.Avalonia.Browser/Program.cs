@@ -1,6 +1,6 @@
 using System;
 using System.Collections.Generic;
-using System.IO;
+using System.Runtime.InteropServices.JavaScript;
 using System.Runtime.Versioning;
 using System.Threading.Tasks;
 using Avalonia;
@@ -16,31 +16,31 @@ using Meshwork.Platform;
 
 namespace Meshwork.Client.Avalonia.Browser;
 
-internal static class Program
+internal static partial class Program
 {
+    private const string SettingsStorageKey = "meshwork.settings.v1";
+
+    [JSImport("meshworkStorage.getItem", "main.js")]
+    private static partial string? JsGetStorageItem(string key);
+
+    [JSImport("meshworkStorage.setItem", "main.js")]
+    private static partial void JsSetStorageItem(string key, string value);
+
     private static async Task Main(string[] args)
     {
         var query = ParseQueryString(args.Length > 0 ? args[0] : null);
 
         App.ViewModelFactory = () =>
         {
-            var dataDir = Path.Combine(Path.GetTempPath(), "MeshworkBrowser");
-            var settings = AvaloniaSettings.LoadOrDefault(dataDir);
-            if (string.IsNullOrWhiteSpace(settings.PrivateKey))
-            {
-                settings.PrivateKey = CryptoIdentity.Generate().ExportPrivateKeyBase64();
-            }
+            var persistedJson = JsGetStorageItem(SettingsStorageKey);
+            var settings = AvaloniaSettings.LoadBrowserOrDefault(
+                persistedJson,
+                json => JsSetStorageItem(SettingsStorageKey, json));
+
             if (query.TryGetValue("nick", out var nickParam) && !string.IsNullOrWhiteSpace(nickParam))
             {
                 settings.NickName = nickParam;
-            }
-            else if (string.IsNullOrWhiteSpace(settings.NickName))
-            {
-                settings.NickName = "BrowserNode";
-            }
-            if (settings.Networks.Count == 0)
-            {
-                settings.Networks.Add(new NetworkInfo { NetworkName = "Meshwork" });
+                settings.SaveSettings();
             }
 
             var avatars = new AvaloniaAvatarManager();
@@ -52,7 +52,7 @@ internal static class Program
 
             var vm = new MainViewModel(core, settings, avatars, ownsCore: true);
             var net = core.Networks.Length > 0 ? core.Networks[0] : null;
-            _ = BootstrapFromQueryAsync(core, net, query);
+            _ = BootstrapFromQueryAsync(core, settings, net, query);
             return vm;
         };
 
@@ -66,6 +66,7 @@ internal static class Program
 
     private static async Task BootstrapFromQueryAsync(
         Core core,
+        AvaloniaSettings settings,
         Network? net,
         Dictionary<string, string> query)
     {
@@ -83,6 +84,7 @@ internal static class Program
                 var pub = PublicKey.ParseInviteOrArmored(invite);
                 var trusted = new TrustedNodeInfo(pub);
                 net.AddTrustedNode(trusted);
+                settings.SyncNetworkInfoAndSave(core);
 
                 if (query.TryGetValue("connect", out var autoConnect) && autoConnect == "1")
                 {

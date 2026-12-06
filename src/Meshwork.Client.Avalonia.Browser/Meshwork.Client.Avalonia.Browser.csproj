@@ -8,6 +8,7 @@
     <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
     <WasmMainJSPath>wwwroot/main.js</WasmMainJSPath>
     <JsonSerializerIsReflectionEnabledByDefault>true</JsonSerializerIsReflectionEnabledByDefault>
+    <PublishTrimmed>false</PublishTrimmed>
     <RootNamespace>Meshwork.Client.Avalonia.Browser</RootNamespace>
     <AssemblyName>Meshwork.Client.Avalonia.Browser</AssemblyName>
   </PropertyGroup>

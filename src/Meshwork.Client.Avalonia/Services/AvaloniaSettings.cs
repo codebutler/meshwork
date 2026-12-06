@@ -13,6 +13,9 @@ public class AvaloniaSettings : SettingsBase
 
     public string SettingsFilePath { get; set; } = string.Empty;
 
+    [DontSerialize]
+    public Action<string>? CustomSaveHandler { get; set; }
+
     public override bool FirstRun {
         get => firstRun;
         set => firstRun = value;
@@ -29,6 +32,13 @@ public class AvaloniaSettings : SettingsBase
 
     public override void SaveSettings()
     {
+        if (CustomSaveHandler != null) {
+            lock (saveLock) {
+                CustomSaveHandler(Json.Serialize(this, indented: false));
+            }
+            return;
+        }
+
         if (System.OperatingSystem.IsBrowser() || string.IsNullOrWhiteSpace(SettingsFilePath)) {
             return;
         }
@@ -40,6 +50,46 @@ public class AvaloniaSettings : SettingsBase
             }
             File.WriteAllText(SettingsFilePath, Json.Serialize(this, indented: true));
         }
+    }
+
+    public static AvaloniaSettings LoadBrowserOrDefault(string? persistedJson, Action<string>? saveHandler)
+    {
+        if (!string.IsNullOrWhiteSpace(persistedJson)) {
+            try {
+                var loaded = Json.Deserialize<AvaloniaSettings>(persistedJson);
+                if (loaded != null) {
+                    loaded.DataPath = string.Empty;
+                    loaded.TcpListenPort = -1;
+                    loaded.FirstRun = false;
+                    loaded.CustomSaveHandler = saveHandler;
+                    if (string.IsNullOrWhiteSpace(loaded.PrivateKey)) {
+                        loaded.PrivateKey = CryptoIdentity.Generate().ExportPrivateKeyBase64();
+                    }
+                    if (string.IsNullOrWhiteSpace(loaded.NickName)) {
+                        loaded.NickName = "BrowserPeer";
+                    }
+                    if (loaded.Networks.Count == 0) {
+                        loaded.Networks.Add(new NetworkInfo { NetworkName = "Meshwork" });
+                    }
+                    return loaded;
+                }
+            } catch (Exception ex) {
+                LoggingService.LogWarning("Failed to load browser settings ({0}); creating fresh settings.", ex.Message);
+            }
+        }
+
+        var browserSettings = new AvaloniaSettings {
+            DataPath = string.Empty,
+            NickName = "BrowserPeer",
+            RealName = "Browser Peer",
+            TcpListenPort = -1,
+            FirstRun = true,
+            CustomSaveHandler = saveHandler
+        };
+        browserSettings.PrivateKey = CryptoIdentity.Generate().ExportPrivateKeyBase64();
+        browserSettings.Networks.Add(new NetworkInfo { NetworkName = "Meshwork" });
+        browserSettings.SaveSettings();
+        return browserSettings;
     }
 
     public static AvaloniaSettings LoadOrDefault(string? dataDirectory = null)

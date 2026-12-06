@@ -144,6 +144,23 @@ const meshworkWebRtc = {
     }
 };
 
+const meshworkStorage = {
+    getItem(key) {
+        try {
+            return window.localStorage.getItem(key);
+        } catch {
+            return null;
+        }
+    },
+    setItem(key, value) {
+        try {
+            window.localStorage.setItem(key, value);
+        } catch {
+            // Ignore storage quota / private-mode restrictions
+        }
+    }
+};
+
 const isBrowser = typeof window !== 'undefined';
 if (isBrowser) {
     const dotnetRuntime = await dotnet
@@ -151,7 +168,7 @@ if (isBrowser) {
         .withApplicationArgumentsFromQuery()
         .create();
 
-    dotnetRuntime.setModuleImports('main.js', { meshworkWebRtc });
+    dotnetRuntime.setModuleImports('main.js', { meshworkWebRtc, meshworkStorage });
     const config = dotnetRuntime.getConfig();
     exportsRef = await dotnetRuntime.getAssemblyExports(config.mainAssemblyName);
     await dotnetRuntime.runMain(config.mainAssemblyName, [globalThis.location.href]);
