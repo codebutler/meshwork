@@ -1,8 +1,8 @@
 using System;
+using System.Threading;
 using Meshwork.Backend.Core;
 using Meshwork.Backend.Core.Logging;
 using Meshwork.Platform;
-using Meshwork.Platform.MacOS;
 using IO = System.IO;
 
 namespace Meshwork.Client.Console
@@ -51,6 +51,15 @@ namespace Meshwork.Client.Console
 			LoggingService.AddLogger(this);
 
 		    core.Start();
+
+			using var stopEvent = new ManualResetEventSlim(false);
+			System.Console.CancelKeyPress += (_, e) => {
+				e.Cancel = true;
+				LogItem("Shutting down...");
+				core.Stop();
+				stopEvent.Set();
+			};
+			stopEvent.Wait();
 		}
 
 		private void handle_signal (int signal)
@@ -335,18 +344,7 @@ namespace Meshwork.Client.Console
 
 	    static IPlatform getPlatform()
 	    {
-	        // FIXME
-//            if (Environment.OSVersion.Platform == PlatformID.Unix) {
-//				if (Utils.OSName Utils.OSName == "Linux") {
-//					return new LinuxPlatform();
-//				} else if (Utils.OSName == "Darwin") {
-					return new OSXPlatform();
-//				} else {
-//					throw new Exception(string.Format("Unsupported operating system: {0}", Utils.OSName));
-//				}
-//			} else {
-//				Core.OS = new WindowsPlatform();
-//			}
+	        return new CrossPlatformService();
 	    }
 	}
 }

@@ -8,13 +8,12 @@
 //
 
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
-using Meshwork.Common;
-using Org.Mentalis.Security.Cryptography;
 
 namespace Meshwork.Backend.Core.Transport
 {
-	public delegate void TransportEventHandler (ITransport transport);
+	public delegate void TransportEventHandler(ITransport transport);
 
 	public class TransportManager
 	{
@@ -22,95 +21,109 @@ namespace Meshwork.Backend.Core.Transport
 		public event TransportEventHandler TransportRemoved;
 		public event TransportErrorEventHandler TransportError;
 
-		List<ITransport> transports = new List<ITransport>();
-		Dictionary<Type, string> friendlyNames = new Dictionary<Type, string>();
+		private readonly List<ITransport> transports = new List<ITransport>();
+		private readonly Dictionary<Type, string> friendlyNames = new Dictionary<Type, string>();
+		private readonly Dictionary<ITransport, TransportCallback> connectCallbacks = new Dictionary<ITransport, TransportCallback>();
+		private readonly object syncLock = new object();
 
-	    private readonly Core core;
+		private readonly Core core;
 
-		public TransportManager (Core core)
+		public TransportManager(Core core)
 		{
-		    this.core = core;
+			this.core = core;
 			friendlyNames.Add(typeof(TcpTransport), "TCP");
 		}
 
-		public string GetFriendlyName (Type type)
+		public void RegisterFriendlyName(Type transportType, string friendlyName)
 		{
-			return friendlyNames[type];
+			lock (syncLock) {
+				friendlyNames[transportType] = friendlyName;
+			}
+		}
+
+		public string GetFriendlyName(Type type)
+		{
+			lock (syncLock) {
+				return friendlyNames.TryGetValue(type, out var name) ? name : type.Name;
+			}
 		}
 
 		public ITransport[] Transports {
 			get {
-				return transports.ToArray();
+				lock (syncLock) {
+					return transports.ToArray();
+				}
 			}
 		}
 
 		public int TransportCount {
 			get {
-				return transports.Count;
+				lock (syncLock) {
+					return transports.Count;
+				}
 			}
 		}
 
-		Dictionary<ITransport, TransportCallback> connectCallbacks = new Dictionary<ITransport, TransportCallback> ();
-
-		internal void Add (ITransport transport)
+		public void Add(ITransport transport)
 		{
-			Add (transport, null);
+			Add(transport, null);
 		}
 
-		internal void Add (ITransport transport, TransportCallback connectCallback)
+		internal void Add(ITransport transport, TransportCallback connectCallback)
 		{
 			try {
-				// XXX: This should be negotiated as part of the initial handshake.
-				transport.Encryptor = new AESTransportEncryptor();
+				transport.Encryptor ??= new AESTransportEncryptor();
 
-				transports.Add (transport);
+				lock (syncLock) {
+					if (!transports.Contains(transport)) {
+						transports.Add(transport);
+					}
+				}
 
-				if (NewTransportAdded != null)
-					NewTransportAdded (transport);
-
+				NewTransportAdded?.Invoke(transport);
 				LoggingService.LogInfo($"Transport {transport} added");
 
 				if (transport.Incoming) {
-					if (connectCallback != null)
-						throw new ArgumentException ("You can only specify a ConnectCallback for outoging connections!");
-
-					if (transport.Encryptor != null) {
-						var dh = new DiffieHellmanManaged ();
-
-						var keyxBytes = new byte[transport.Encryptor.KeyExchangeLength];
-						transport.Receive (keyxBytes, 0, keyxBytes.Length);
-						keyxBytes = dh.DecryptKeyExchange (keyxBytes);
-
-						var keyBytes = new byte[transport.Encryptor.KeySize];
-						var ivBytes = new byte[transport.Encryptor.IvSize];
-						Array.Copy (keyxBytes, 0, keyBytes, 0, keyBytes.Length);
-						Array.Copy (keyxBytes, keyBytes.Length, ivBytes, 0, ivBytes.Length);
-
-						keyxBytes = dh.CreateKeyExchange ();
-						transport.Send (keyxBytes, 0, keyxBytes.Length);
-
-						transport.Encryptor.SetKey(keyBytes, ivBytes);
+					if (connectCallback != null) {
+						throw new ArgumentException("You can only specify a ConnectCallback for outgoing connections!");
 					}
 
-					//Receive connection type, which is a ulong (8 bytes)
-					var responseBuffer = new byte[8];
-				    	transport.Receive (responseBuffer, 0, 8);
-					var connectionType = EndianBitConverter.ToUInt64 (responseBuffer, 0);
+					if (transport.Encryptor != null) {
+						var ourKeyx = transport.Encryptor.CreateKeyExchange();
+						transport.Send(ourKeyx, 0, ourKeyx.Length);
 
-					// Recieve network ID (64 bytes)
-					responseBuffer = new byte[64];
-					transport.Receive (responseBuffer, 0, 64);
-					var networkId = EndianBitConverter.ToString (responseBuffer).Replace ("-", "");
+						var remoteKeyx = new byte[transport.Encryptor.KeyExchangeLength];
+						var received = transport.Receive(remoteKeyx, 0, remoteKeyx.Length);
+						if (received != remoteKeyx.Length) {
+							throw new Exception($"Incomplete key exchange received ({received}/{remoteKeyx.Length} bytes).");
+						}
 
-					// Match to one of our known networks!
+						transport.Encryptor.CompleteKeyExchange(remoteKeyx);
+					}
+
+					// Receive connection type (8 bytes)
+					var connTypeBuf = new byte[8];
+					if (transport.Receive(connTypeBuf, 0, 8) != 8) {
+						throw new Exception("Failed to read connection type.");
+					}
+					var connectionType = BinaryPrimitives.ReadUInt64LittleEndian(connTypeBuf);
+
+					// Receive network ID (64 bytes SHA-512)
+					var networkIdBuf = new byte[64];
+					if (transport.Receive(networkIdBuf, 0, 64) != 64) {
+						throw new Exception("Failed to read network ID.");
+					}
+					var networkId = Convert.ToHexString(networkIdBuf);
+
 					foreach (var network in core.Networks) {
-						if (network.NetworkID == networkId) {
+						if (string.Equals(network.NetworkID, networkId, StringComparison.OrdinalIgnoreCase)) {
 							transport.Network = network;
+							break;
 						}
 					}
 
 					if (transport.Network == null) {
-						throw new Exception ($"Unknown network: {networkId}.");
+						throw new Exception($"Unknown network: {networkId}.");
 					}
 
 					transport.ConnectionType = connectionType;
@@ -121,82 +134,75 @@ namespace Meshwork.Backend.Core.Transport
 						transport.Network.AddConnection(connection);
 						connection.Start();
 					} else if (connectionType == ConnectionType.TransferConnection) {
-
 						core.FileTransferManager.NewIncomingConnection(transport);
-
 					} else {
 						throw new Exception($"Unknown connection type: {connectionType}.");
 					}
-
 				} else {
 					if (connectCallback == null) {
 						throw new ArgumentNullException(nameof(connectCallback));
 					}
 
-					connectCallbacks.Add (transport, connectCallback);
+					lock (syncLock) {
+						connectCallbacks[transport] = connectCallback;
+					}
 
 					LoggingService.LogInfo("Transport {0} connecting...", transport);
-
-					TransportCallback callback = OnConnected;
-					transport.Connect (callback);
+					transport.Connect(OnConnected);
 				}
 			} catch (Exception ex) {
-				transport.Disconnect (ex);
+				transport.Disconnect(ex);
 				RaiseTransportError(transport, ex);
 			}
 		}
 
-		public void Remove (ITransport transport)
+		public void Remove(ITransport transport)
 		{
-			// XXX: Do anything else here before removing?
 			transport.Disconnect();
 
-			transports.Remove(transport);
+			lock (syncLock) {
+				transports.Remove(transport);
+				connectCallbacks.Remove(transport);
+			}
 
-			if (TransportRemoved != null)
-				TransportRemoved(transport);
-
+			TransportRemoved?.Invoke(transport);
 			LoggingService.LogInfo("Transport {0} removed", transport);
 		}
 
-		private void OnConnected (ITransport transport)
+		private void OnConnected(ITransport transport)
 		{
 			try {
 				LoggingService.LogInfo("Transport {0} connected.", transport);
 
 				if (transport.Encryptor != null) {
-					var dh = new DiffieHellmanManaged ();
+					var ourKeyx = transport.Encryptor.CreateKeyExchange();
+					transport.Send(ourKeyx, 0, ourKeyx.Length);
 
-					var keyxBytes = dh.CreateKeyExchange ();
-					transport.Send (dh.CreateKeyExchange (), 0, keyxBytes.Length);
+					var remoteKeyx = new byte[transport.Encryptor.KeyExchangeLength];
+					var received = transport.Receive(remoteKeyx, 0, remoteKeyx.Length);
+					if (received != remoteKeyx.Length) {
+						throw new Exception($"Incomplete key exchange received ({received}/{remoteKeyx.Length} bytes).");
+					}
 
-					keyxBytes = new byte [transport.Encryptor.KeyExchangeLength];
-					transport.Receive (keyxBytes, 0, transport.Encryptor.KeyExchangeLength);
-
-					keyxBytes = dh.DecryptKeyExchange (keyxBytes);
-
-					var keyBytes = new byte[transport.Encryptor.KeySize];
-					var ivBytes = new byte[transport.Encryptor.IvSize];
-					Array.Copy (keyxBytes, 0, keyBytes, 0, keyBytes.Length);
-					Array.Copy (keyxBytes, keyBytes.Length, ivBytes, 0, ivBytes.Length);
-
-					transport.Encryptor.SetKey(keyBytes, ivBytes);
+					transport.Encryptor.CompleteKeyExchange(remoteKeyx);
 				}
 
-				var connectionType = EndianBitConverter.GetBytes (transport.ConnectionType);
-				transport.Send (connectionType, 0, connectionType.Length);
+				var connectionType = new byte[8];
+				BinaryPrimitives.WriteUInt64LittleEndian(connectionType, transport.ConnectionType);
+				transport.Send(connectionType, 0, connectionType.Length);
 
-				var networkId = Common.Utils.SHA512 (transport.Network.NetworkName);
-				transport.Send (networkId, 0, networkId.Length);
+				var networkId = Common.Utils.SHA512(transport.Network.NetworkName);
+				transport.Send(networkId, 0, networkId.Length);
 
-				// Ready, Steady, GO!
-
-				var callback = connectCallbacks [transport];
-				connectCallbacks.Remove (transport);
-				callback (transport);
-
+				TransportCallback callback = null;
+				lock (syncLock) {
+					if (connectCallbacks.TryGetValue(transport, out callback)) {
+						connectCallbacks.Remove(transport);
+					}
+				}
+				callback?.Invoke(transport);
 			} catch (Exception ex) {
-				transport.Disconnect (ex);
+				transport.Disconnect(ex);
 				RaiseTransportError(transport, ex);
 			}
 		}
@@ -209,9 +215,7 @@ namespace Meshwork.Backend.Core.Transport
 				LoggingService.LogError("Transport disconnected.");
 			}
 
-			if (TransportError != null) {
-				TransportError (transport, ex);
-			}
+			TransportError?.Invoke(transport, ex);
 		}
 	}
 }

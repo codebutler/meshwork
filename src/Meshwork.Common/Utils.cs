@@ -35,14 +35,17 @@ namespace Meshwork.Common
 
 		public static ulong GetUnixTimestamp()
 		{
-     			var t = (DateTime.UtcNow - new DateTime(1970, 1, 1));
-     			return (ulong)t.TotalSeconds;
+			return (ulong)DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+		}
+
+		public static long GetUnixTimestampMs()
+		{
+			return DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
 		}
 
 		public static DateTime ParseUnixTimestamp (ulong time)
 		{
-			var epoch = new DateTime(1970, 1, 1);
-			return epoch.AddSeconds(time);
+			return DateTimeOffset.FromUnixTimeSeconds((long)time).UtcDateTime;
 		}
 		
 		public static bool IsNumeric(string N) {
@@ -56,10 +59,8 @@ namespace Meshwork.Common
 		
 		public static bool SupportsIPv6 {
 			get {
-				// XXX: This doesnt work? return Socket.OSSupportsIPv6;
 				try {
-					var tmp = new Socket(AddressFamily.InterNetworkV6, SocketType.Stream, ProtocolType.Tcp);
-					tmp.Close();
+					using var tmp = new Socket(AddressFamily.InterNetworkV6, SocketType.Stream, ProtocolType.Tcp);
 					return true;
 				}
 				catch { 
@@ -69,66 +70,73 @@ namespace Meshwork.Common
 		}
 
 		public static string BytesToString(byte[] b) {
-			string tmpstr = null;
-			if (!(b == null)) {
-				for (var x = 0; x <= b.Length - 1; x++) {
-					tmpstr += b[x].ToString("X2");
-				}
-			}
-			return tmpstr;
+			return b == null ? null : Convert.ToHexString(b);
 		}
 		
 		public static byte[] StringToBytes(string str)
 		{
+			if (str == null) {
+				throw new ArgumentNullException(nameof(str));
+			}
 			if ((str.Length % 2) != 0) {
 				throw new ArgumentException("Str has bad length");
 			}
-			
-			var result = new byte[str.Length / 2];
-			
-			for (var x = 0; x < str.Length; x += 2) {
-				result[x/2] = byte.Parse(str.Substring(x, 2), NumberStyles.HexNumber);
+			try {
+				return Convert.FromHexString(str);
+			} catch (FormatException ex) {
+				throw new ArgumentException("Invalid hex string", nameof(str), ex);
 			}
-			
-			return result;
 		}
 
 		public static string MD5(byte[] bytesIn) {
-			var bytesOut = new MD5CryptoServiceProvider().ComputeHash(bytesIn);
-			var stringOut = BitConverter.ToString(bytesOut).Replace("-", string.Empty);
-			return stringOut.ToLower ();
+			var bytesOut = System.Security.Cryptography.MD5.HashData(bytesIn);
+			return Convert.ToHexString(bytesOut).ToLowerInvariant();
 		}
 
 		public static string MD5(string stringIn) {
 			var bytesIn = Encoding.UTF8.GetBytes(stringIn);
-			var bytesOut = new MD5CryptoServiceProvider().ComputeHash(bytesIn);
-			var stringOut = BitConverter.ToString(bytesOut).Replace("-", string.Empty);
-			return stringOut.ToLower ();
+			var bytesOut = System.Security.Cryptography.MD5.HashData(bytesIn);
+			return Convert.ToHexString(bytesOut).ToLowerInvariant();
 		}
 
 		public static string SHA(byte[] bytesIn) {
-			var SHAObj = SHA1.Create();
-			var bytesOut = SHAObj.ComputeHash(bytesIn);
-			var strOut = BitConverter.ToString(bytesOut).Replace("-","");
-			return strOut.ToLower ();
+			var bytesOut = SHA1.HashData(bytesIn);
+			return Convert.ToHexString(bytesOut).ToLowerInvariant();
+		}
+
+		public static byte[] SHA256(byte[] bytesIn)
+		{
+			return System.Security.Cryptography.SHA256.HashData(bytesIn);
+		}
+
+		public static byte[] SHA256(string stringIn)
+		{
+			return System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(stringIn));
+		}
+
+		public static string SHA256Str(byte[] bytesIn)
+		{
+			return Convert.ToHexString(SHA256(bytesIn));
+		}
+
+		public static string SHA256Str(string stringIn)
+		{
+			return Convert.ToHexString(SHA256(stringIn));
 		}
 
 		public static byte[] SHA512 (string stringIn) 
 		{
-			SHA512 shaManaged = new SHA512Managed ();
-			return shaManaged.ComputeHash (Encoding.ASCII.GetBytes (stringIn));
+			return System.Security.Cryptography.SHA512.HashData(Encoding.UTF8.GetBytes(stringIn));
 		}
-		 
 
 		public static string SHA512Str (string stringIn)
 		{
-			return BitConverter.ToString(SHA512(stringIn)).Replace("-","");
+			return Convert.ToHexString(SHA512(stringIn));
 		}
 		
 		public static string SHA512Str (byte[] bytesIn)
 		{
-			SHA512 shaManaged = new SHA512Managed();
-			return BitConverter.ToString(shaManaged.ComputeHash(bytesIn));
+			return Convert.ToHexString(System.Security.Cryptography.SHA512.HashData(bytesIn));
 		}
 		
 		public static string AddLineBreaks(string strIn)

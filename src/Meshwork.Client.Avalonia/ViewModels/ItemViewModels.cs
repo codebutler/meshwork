@@ -1,0 +1,172 @@
+using System;
+using System.Collections.ObjectModel;
+using CommunityToolkit.Mvvm.ComponentModel;
+using Meshwork.Backend.Core;
+using Meshwork.Backend.Feature.FileBrowsing.Filesystem;
+using Meshwork.Backend.Feature.FileSearch;
+using Meshwork.Backend.Feature.FileTransfer;
+
+namespace Meshwork.Client.Avalonia.ViewModels;
+
+public sealed record NavigationSectionItem(int Index, string Title, string Subtitle);
+
+public sealed record PeerSummaryItem(
+    string NodeId,
+    string NickName,
+    string StatusText,
+    string EndpointsText,
+    string StatsText,
+    bool IsVerified,
+    bool IsConnectedLocally,
+    Node NodeRef);
+
+public sealed partial class ChatConversationItem : ObservableObject
+{
+    public string Key { get; init; } = string.Empty;
+    public string Title { get; init; } = string.Empty;
+    public string Kind { get; init; } = "Room"; // "Room" or "DM"
+    public ChatRoom? RoomRef { get; init; }
+    public Node? DirectNodeRef { get; init; }
+
+    [ObservableProperty]
+    private string subtitle = string.Empty;
+
+    public ObservableCollection<ChatMessageEntry> Messages { get; } = new();
+}
+
+public sealed record ChatMessageEntry(
+    string TimestampText,
+    string SenderNick,
+    string SenderNodeId,
+    string Text,
+    bool IsLocal);
+
+public sealed record MemoItemViewModel(
+    string Id,
+    string Subject,
+    string AuthorNick,
+    string AuthorNodeId,
+    string CreatedText,
+    string Text,
+    string SignatureBadge,
+    bool SignatureValid,
+    Memo MemoRef);
+
+public sealed record FileBrowserItemViewModel(
+    string Name,
+    string FullPath,
+    string SizeText,
+    string ItemType,
+    bool IsDirectory,
+    string InfoHash,
+    IDirectory? DirectoryRef,
+    IFile? FileRef);
+
+public sealed record SearchResultItemViewModel(
+    string Name,
+    string PeerNick,
+    string SizeText,
+    string ItemType,
+    string FullPath,
+    string InfoHash,
+    SearchResult ResultRef);
+
+public sealed partial class TransferItemViewModel : ObservableObject
+{
+    public TransferItemViewModel(IFileTransfer transfer)
+    {
+        TransferRef = transfer;
+        Id = transfer.Id;
+        FileName = transfer.File?.Name ?? transfer.Id;
+    }
+
+    public IFileTransfer TransferRef { get; }
+    public string Id { get; }
+    public string FileName { get; }
+
+    [ObservableProperty]
+    private string direction = string.Empty;
+
+    [ObservableProperty]
+    private string status = string.Empty;
+
+    [ObservableProperty]
+    private string statusDetail = string.Empty;
+
+    [ObservableProperty]
+    private double progressPercent;
+
+    [ObservableProperty]
+    private string speedSummary = string.Empty;
+
+    [ObservableProperty]
+    private string peerSummary = string.Empty;
+
+    public void RefreshFromModel()
+    {
+        Direction = TransferRef.Direction.ToString();
+        Status = TransferRef.Status.ToString();
+        StatusDetail = TransferRef.StatusDetail ?? string.Empty;
+        ProgressPercent = Math.Clamp(TransferRef.Progress, 0, 100);
+        SpeedSummary = $"DL {FormatBytes((long)TransferRef.TotalDownloadSpeed)}/s | UL {FormatBytes((long)TransferRef.TotalUploadSpeed)}/s";
+        PeerSummary = $"{TransferRef.Peers?.Length ?? 0} peer(s) | {FormatBytes((long)TransferRef.BytesDownloaded)} / {FormatBytes(TransferRef.File?.Size ?? 0)}";
+    }
+
+    public static string FormatBytes(long bytes)
+    {
+        if (bytes < 0) return "-";
+        string[] units = ["B", "KB", "MB", "GB", "TB"];
+        double value = bytes;
+        int unit = 0;
+        while (value >= 1024 && unit < units.Length - 1)
+        {
+            value /= 1024;
+            unit++;
+        }
+        return $"{value:0.#} {units[unit]}";
+    }
+}
+
+public sealed record ConnectionItemViewModel(
+    string RemoteNick,
+    string RemoteNodeId,
+    string Address,
+    string TransportType,
+    string Direction,
+    string StateText,
+    string LatencyText,
+    LocalNodeConnection ConnectionRef);
+
+public sealed record TrustedPeerItemViewModel(
+    string Identifier,
+    string NodeId,
+    string FlagsSummary,
+    TrustedNodeInfo TrustedRef);
+
+public sealed record LanPeerItemViewModel(
+    string NickName,
+    string NodeId,
+    string EndpointText,
+    string LastSeenText,
+    NearbyNode NearbyRef);
+
+public sealed record SignalingRelayItemViewModel(
+    string Name,
+    string Kind,
+    bool IsConnected);
+
+public sealed record PacketLogEntry(
+    string TimestampText,
+    string Direction,
+    string MessageType,
+    string FromShort,
+    string ToShort,
+    byte Ttl,
+    string PayloadSummary,
+    string SecurityBadge,
+    string SignatureHex);
+
+public sealed record AppLogEntry(
+    string TimestampText,
+    string Level,
+    string Message);

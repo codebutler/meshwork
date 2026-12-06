@@ -27,12 +27,13 @@
 //
 
 using System;
+using System.Data;
 using System.Text;
-using Mono.Data.Sqlite;
+using Microsoft.Data.Sqlite;
 
 namespace Meshwork.Library.Hyena.Data.Sqlite
 {
-    internal static class SqliteUtils
+    public static class SqliteUtils
     {
         public static string GetType (Type type)
         {
@@ -131,23 +132,13 @@ namespace Meshwork.Library.Hyena.Data.Sqlite
             }
             return builder.ToString ();
         }
-    }
-        
-    [SqliteFunction (Name = "HYENA_COLLATION_KEY", FuncType = FunctionType.Scalar, Arguments = 1)]
-    internal class CollationKeyFunction : SqliteFunction
-    {
-        public override object Invoke (object[] args)
+
+        public static void RegisterFunctions (IDbConnection connection)
         {
-            return StringUtil.SortKey (args[0] as string);
-        }
-    }
-    
-    [SqliteFunction (Name = "HYENA_SEARCH_KEY", FuncType = FunctionType.Scalar, Arguments = 1)]
-    internal class SearchKeyFunction : SqliteFunction
-    {
-        public override object Invoke (object[] args)
-        {
-            return StringUtil.SearchKey (args[0] as string);
+            if (connection is SqliteConnection sqliteConnection) {
+                sqliteConnection.CreateFunction<string, byte[]> ("HYENA_COLLATION_KEY", StringUtil.SortKey);
+                sqliteConnection.CreateFunction<string, string> ("HYENA_SEARCH_KEY", StringUtil.SearchKey);
+            }
         }
     }
 }

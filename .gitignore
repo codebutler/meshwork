@@ -29,7 +29,6 @@ Thumbs.db
 obj/
 meshwork-gtk.pc
 *~.cs
-tests/
 debian/changelog
 debian/stamp*
 .idea/

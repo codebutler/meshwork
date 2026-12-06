@@ -8,7 +8,6 @@
 //
 
 using System;
-using System.Security.Cryptography;
 using System.Text;
 using Meshwork.Backend.Core.Protocol;
 
@@ -16,7 +15,6 @@ namespace Meshwork.Backend.Core
 {
 	public class Memo
 	{
-		//public ArrayList FileLinks = new ArrayList();
 		bool unread = true;
 		byte[] signature;
 		Node node;
@@ -26,11 +24,15 @@ namespace Meshwork.Backend.Core
 		Network network;
 		DateTime createdOn;
 
-		public Memo (Network network, MemoInfo memoInfo) 
+		public Memo (Network network, MemoInfo memoInfo)
 		{
 			this.network = network;
 			id = memoInfo.ID;
-			node = network.Nodes[memoInfo.FromNodeID];
+			if (!string.IsNullOrEmpty(memoInfo.FromNodeID) && network.Nodes.ContainsKey(memoInfo.FromNodeID)) {
+				node = network.Nodes[memoInfo.FromNodeID];
+			} else if (!string.IsNullOrEmpty(memoInfo.FromNodeID)) {
+				node = new Node(network, memoInfo.FromNodeID);
+			}
 			createdOn = memoInfo.CreatedOn;
 			signature = memoInfo.Signature;
 			subject = memoInfo.Subject;
@@ -41,16 +43,12 @@ namespace Meshwork.Backend.Core
 		{
 			this.network = network;
 			node = network.Nodes[Network.Core.MyNodeID];
-			createdOn = DateTime.Now;
+			createdOn = DateTime.UtcNow;
 		}
 
 		public string Subject {
-			get {
-				return subject;
-			}
-			set {
-				subject = value;
-			}
+			get => subject;
+			set => subject = value;
 		}
 
 		public string Text {
@@ -64,75 +62,42 @@ namespace Meshwork.Backend.Core
 			}
 		}
 
-		public DateTime CreatedOn {
-			get {
-				return createdOn;
-			}
-		}
+		public DateTime CreatedOn => createdOn;
 
-		public Node Node {
-			get {
-				return node;
-			}
-		}
+		public Node Node => node;
 
-		public string ID {
-			get {
-				return id;
-			}
-		}
+		public string ID => id;
 
-		public byte[] Signature {
-			get {
-				return signature;
-			}
-		}
+		public byte[] Signature => signature;
 
-		public bool Unread {
-			get {
-				return unread;
-			}
-		}
+		public bool Unread => unread;
 
-		public Network Network {
-			get {
-				return network;
-			}
-		}
+		public Network Network => network;
 
 		public void Sign ()
 		{
 			if (id == null) {
 				id = Guid.NewGuid().ToString();
 			}
-			var buf = Encoding.UTF8.GetBytes (CreateSignString());
-			signature = Network.Core.CryptoProvider.SignData (buf, new SHA1CryptoServiceProvider());
+			var buf = Encoding.UTF8.GetBytes(CreateSignString());
+			signature = Network.Core.Identity.Sign(buf);
 		}
 
 		public bool Verify ()
 		{
-			var remoteNode = network.TrustedNodes[node.NodeID];
-			var buf = Encoding.UTF8.GetBytes (CreateSignString());
-			return remoteNode.CreateCrypto().VerifyData (buf, new SHA1CryptoServiceProvider(), signature);
+			if (node == null || signature == null) {
+				return false;
+			}
+			var buf = Encoding.UTF8.GetBytes(CreateSignString());
+			if (network.TrustedNodes.TryGetValue(node.NodeID, out var trustedNode)) {
+				return trustedNode.VerifySignature(buf, signature);
+			}
+			return CryptoIdentity.Verify(node.NodeID, buf, signature);
 		}
 
-		//XXX: Ewwww
 		private string CreateSignString()
 		{
-			var tmpsig = signature;
-			signature = null;
-			var returnMe = node.NodeID + id + Subject + createdOn + Text;
-			signature = tmpsig;
-			return returnMe;
+			return $"{node.NodeID}|{id}|{Subject}|{createdOn.ToUniversalTime():O}|{Text}";
 		}
 	}
-
-	/*
-	public class FileLink
-	{
-		public string FileName;
-		public long FileSize;
-		public string FilePath;
-	}
-	*/
 }

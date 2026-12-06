@@ -49,7 +49,7 @@ namespace Meshwork.Library.Hyena.Query
 
         private QueryField field;
         public QueryField Field {
-            get { return field; }
+            get { return this.field; }
         }
 
         public QueryOrder (string name, string label, string order_sql, QueryField field)

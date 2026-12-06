@@ -20,7 +20,7 @@ namespace Meshwork.Backend.Core
 {
 	internal class MessageProcessor
 	{
-	    static Dictionary<int,DateTime> SeenSearchRequests = new Dictionary<int,DateTime>();
+	    private readonly Dictionary<int, DateTime> SeenSearchRequests = new Dictionary<int, DateTime>();
 
 		Network network;
 		internal MessageProcessor (Network network)
@@ -160,8 +160,9 @@ namespace Meshwork.Backend.Core
 			currentNode.RealName      = nodeInfo.RealName;
 			currentNode.AvatarSize    = nodeInfo.AvatarSize;
 
-			var tNode = network.TrustedNodes[currentNode.NodeID];
-		    tNode.Update(nodeInfo);
+			if (network.TrustedNodes.TryGetValue(currentNode.NodeID, out var tNode)) {
+				tNode.Update(nodeInfo);
+			}
 
 			network.Core.Settings.SyncNetworkInfoAndSave(network.Core);
 
@@ -201,13 +202,18 @@ namespace Meshwork.Backend.Core
 		internal void ProcessSearchRequestMessage (Node messageFrom, SearchRequestInfo searchRequest)
 		{
 			lock (SeenSearchRequests) {
-				if (SeenSearchRequests.ContainsKey(searchRequest.Id)) {
-					return; // Ignore. We probably saw this same request from the same person
-					        // on multiple networks.
+				if (SeenSearchRequests.TryGetValue(searchRequest.Id, out var seenAt) &&
+				    (DateTime.UtcNow - seenAt).TotalMinutes < 10) {
+					return;
 				}
-			    // Store timestamp so we can cleanup the list later.
-			    // XXX: Cleanup not implemented yet
-			    SeenSearchRequests[searchRequest.Id] = DateTime.Now;
+				if (SeenSearchRequests.Count >= 5000) {
+					SeenSearchRequests.Clear();
+				}
+				SeenSearchRequests[searchRequest.Id] = DateTime.UtcNow;
+			}
+
+			if (!network.TrustedNodes.TryGetValue(messageFrom.NodeID, out var trustedNode) || !trustedNode.AllowSharedFiles) {
+				return;
 			}
 
 			var reply = network.Core.FileSystem.SearchFiles(searchRequest.Query);
@@ -225,15 +231,34 @@ namespace Meshwork.Backend.Core
 
 		internal void ProcessRequestFileMessage (Node messageFrom, RequestFileInfo info)
 		{
+			if (!network.TrustedNodes.TryGetValue(messageFrom.NodeID, out var trustedNode) || !trustedNode.AllowSharedFiles) {
+				network.SendNonCriticalError(messageFrom, new MeshworkError("You are not authorized to download my files."));
+				return;
+			}
+
 			var filePath = PathUtil.Join("/local", info.FullPath);
 
 			var file = (LocalFile) network.Core.FileSystem.GetFile(filePath);
 			if (file != null) {
-				network.Core.FileTransferManager.StartTransfer(network, messageFrom, file);
+				network.Core.FileTransferManager.StartTransfer(network, messageFrom, file, info.TransferId);
 			} else {
 				LoggingService.LogWarning("Invalid file request from: {0}", messageFrom);
 				network.SendNonCriticalError(messageFrom, new FileNotFoundError(info.FullPath, info.TransferId));
 			}
+		}
+
+		internal void ProcessRequestFileChunkMessage (Node messageFrom, RequestFileChunkInfo info)
+		{
+			if (!network.TrustedNodes.TryGetValue(messageFrom.NodeID, out var trustedNode) || !trustedNode.AllowSharedFiles) {
+				network.SendNonCriticalError(messageFrom, new MeshworkError("You are not authorized to download my files."));
+				return;
+			}
+			network.Core.FileTransferManager.HandleChunkRequest(network, messageFrom, info);
+		}
+
+		internal void ProcessFileChunkDataMessage (Node messageFrom, FileChunkDataInfo info)
+		{
+			network.Core.FileTransferManager.HandleChunkData(network, messageFrom, info);
 		}
 		
 		internal void ProcessJoinChatMessage (Node messageFrom, ChatAction action)
@@ -328,6 +353,10 @@ namespace Meshwork.Backend.Core
 
 		internal void ProcessRequestFileDetails (Node messageFrom, string path)
 		{
+			if (!network.TrustedNodes.TryGetValue(messageFrom.NodeID, out var trustedNode) || !trustedNode.AllowSharedFiles) {
+				network.SendRoutedMessage(network.MessageBuilder.CreateNonCriticalErrorMessage(messageFrom, new MeshworkError("You are not authorized to access my files.")));
+				return;
+			}
 			var directoryPath = PathUtil.Join(network.Core.MyDirectory.FullPath, path);
 			var file = (LocalFile)network.Core.FileSystem.GetFile(directoryPath);
 			if (file != null)
@@ -402,16 +431,20 @@ namespace Meshwork.Backend.Core
 
 		internal void ProcessAddMemoMessage (Node messageFrom, MemoInfo memoInfo)
 		{
+			if (!string.Equals(memoInfo.FromNodeID, messageFrom.NodeID, StringComparison.OrdinalIgnoreCase)) {
+				LoggingService.LogWarning("Ignored a memo whose FromNodeID did not match sender.");
+				return;
+			}
+
 			var memo = new Memo (network, memoInfo);
 
 			if (!network.Core.IsLocalNode(memo.Node)) {
-				if (network.TrustedNodes.ContainsKey(memo.Node.NodeID) && memo.Verify() == false) {
+				if (!memo.Verify()) {
 					LoggingService.LogWarning("Ignored a memo with an invalid signature!");
 					return;
 				}
 				network.AddOrUpdateMemo(memo);
 			}
-
 		}
 		
 		internal void ProcessDeleteMemoMessage (Node messageFrom, string memoId)
@@ -421,7 +454,7 @@ namespace Meshwork.Backend.Core
 				if (messageFrom == theMemo.Node) {
 					network.RemoveMemo(theMemo);
 				} else {
-					LoggingService.LogWarning("Someone tired to delete someone else's memo!");
+					LoggingService.LogWarning("Someone tried to delete someone else's memo!");
 				}
 			}
 		}
@@ -429,21 +462,20 @@ namespace Meshwork.Backend.Core
 		internal void ProcessRequestDirListingMessage (Node messageFrom, string requestedPath)
 		{
 			try {
-				var directoryPath = PathUtil.Join(network.Core.MyDirectory.FullPath, requestedPath);
-				
-				if (network.TrustedNodes[messageFrom.NodeID].AllowSharedFiles) {
-					var directory = network.Core.FileSystem.GetLocalDirectory(directoryPath);
-					if (directory != null) {
-						network.SendRoutedMessage(network.MessageBuilder.CreateRespondDirListingMessage(messageFrom, directory));
-					} else {
-						network.SendRoutedMessage(network.MessageBuilder.CreateNonCriticalErrorMessage(messageFrom, new DirectoryNotFoundError(requestedPath)));
-					}
-				} else {
+				if (!network.TrustedNodes.TryGetValue(messageFrom.NodeID, out var trustedNode) || !trustedNode.AllowSharedFiles) {
 					network.SendRoutedMessage(network.MessageBuilder.CreateNonCriticalErrorMessage(messageFrom, new MeshworkError("You are not authorized to browse my files.")));
+					return;
 				}
-			} catch (Exception ex) {
+
+				var directoryPath = PathUtil.Join(network.Core.MyDirectory.FullPath, requestedPath);
+				var directory = network.Core.FileSystem.GetLocalDirectory(directoryPath);
+				if (directory != null) {
+					network.SendRoutedMessage(network.MessageBuilder.CreateRespondDirListingMessage(messageFrom, directory));
+				} else {
+					network.SendRoutedMessage(network.MessageBuilder.CreateNonCriticalErrorMessage(messageFrom, new DirectoryNotFoundError(requestedPath)));
+				}
+			} catch (Exception) {
 				network.SendRoutedMessage(network.MessageBuilder.CreateNonCriticalErrorMessage(messageFrom, new DirectoryNotFoundError(requestedPath)));
-				throw ex;
 			}
 		}
 

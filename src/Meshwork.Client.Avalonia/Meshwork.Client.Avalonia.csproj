@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>Meshwork.Client.Avalonia</RootNamespace>
+    <AssemblyName>Meshwork.Client.Avalonia</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Avalonia" Version="11.2.7" />
+    <PackageReference Include="Avalonia.Controls.DataGrid" Version="11.2.7" />
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="11.2.7" />
+    <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Meshwork.Backend\Meshwork.Backend.csproj" />
+    <ProjectReference Include="..\Meshwork.Common\Meshwork.Common.csproj" />
+    <ProjectReference Include="..\Meshwork.Platform\Meshwork.Platform.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <AvaloniaResource Include="..\..\resources\images\meshwork.png" Link="Assets\meshwork.png" Condition="Exists('..\..\resources\images\meshwork.png')" />
+  </ItemGroup>
+</Project>

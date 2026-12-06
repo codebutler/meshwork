@@ -1,6 +1,5 @@
 using System;
 using System.IO;
-using System.Security.Cryptography;
 using Meshwork.Backend.Core;
 
 namespace Meshwork.Client.Console
@@ -19,10 +18,10 @@ namespace Meshwork.Client.Console
 			System.Console.Write("\nReal Name = ");
 			settings.RealName = System.Console.ReadLine();
 
-			System.Console.Write("\nGenerating keypair....");
+			System.Console.Write("\nGenerating Ed25519 keypair....");
 
-		    var newKey = new RSACryptoServiceProvider (2048);
-		    settings.PrivateKey = newKey.ToXmlString(true);
+		    var identity = CryptoIdentity.Generate();
+		    settings.PrivateKey = identity.ExportPrivateKeyBase64();
 
 			System.Console.Write("Done!\n\nNow you need to define a network.\n\n");
 

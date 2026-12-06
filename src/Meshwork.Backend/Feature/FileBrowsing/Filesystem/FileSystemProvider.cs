@@ -19,7 +19,7 @@ using Meshwork.Backend.Feature.FileTransfer;
 using Meshwork.Common;
 using Meshwork.Library.Hyena.Data.Sqlite;
 using Meshwork.Library.Hyena.Query;
-using Mono.Data.Sqlite;
+using Microsoft.Data.Sqlite;
 using ConnectionState = System.Data.ConnectionState;
 
 namespace Meshwork.Backend.Feature.FileBrowsing.Filesystem
@@ -90,11 +90,15 @@ namespace Meshwork.Backend.Feature.FileBrowsing.Filesystem
 		    this.core = core;
             rootDirectory = new RootDirectory(core, this);
 
-		    var path = Path.Combine(core.Settings.DataPath, "shares.db");
+		    var dataDir = string.IsNullOrWhiteSpace(core.Settings.DataPath)
+		        ? Path.Combine(Path.GetTempPath(), "meshwork-data", Guid.NewGuid().ToString("N"))
+		        : core.Settings.DataPath;
+		    Directory.CreateDirectory(dataDir);
+		    var path = Path.Combine(dataDir, "shares.db");
 
 			var create = !File.Exists(path);
 
-			connectionString = $"URI=file:{path},version=3;busy_timeout=300000";
+			connectionString = $"Data Source={path};Default Timeout=300";
 
 			if (!create) {
 				try {
@@ -343,6 +347,7 @@ namespace Meshwork.Backend.Feature.FileBrowsing.Filesystem
 		{
 			var connection = new SqliteConnection(connectionString);
 			connection.Open ();
+			SqliteUtils.RegisterFunctions(connection);
 			return connection;
 		}
 
@@ -357,7 +362,7 @@ namespace Meshwork.Backend.Feature.FileBrowsing.Filesystem
 					var command = connection.CreateCommand();
 					command.CommandText = query;
 					var result = ExecuteScalar(command);
-					return (result == null) ? 0 : (long)result;
+					return (result == null || result is DBNull) ? 0 : Convert.ToInt64(result);
 				});
 			}
 		}
@@ -368,7 +373,7 @@ namespace Meshwork.Backend.Feature.FileBrowsing.Filesystem
 					var command = connection.CreateCommand();
 					command.CommandText = query;
 					var result = ExecuteScalar(command);
-					return (result == null) ? 0 : (long)result;
+					return (result == null || result is DBNull) ? 0 : Convert.ToInt64(result);
 				});
 			}
 		}
@@ -380,7 +385,7 @@ namespace Meshwork.Backend.Feature.FileBrowsing.Filesystem
 					var command = connection.CreateCommand();
 					command.CommandText = query;
 					var result = ExecuteScalar(command);
-					return (result == null) ? 0 : (long)result;
+					return (result == null || result is DBNull) ? 0 : Convert.ToInt64(result);
 				});
 			}
 		}
@@ -396,7 +401,7 @@ namespace Meshwork.Backend.Feature.FileBrowsing.Filesystem
 			        var command = connection.CreateCommand();
 			        command.CommandText = query;
 			        var result = ExecuteScalar(command);
-			        yourTotalFiles = (result is DBNull) ? 0 : (long)result;
+			        yourTotalFiles = (result == null || result is DBNull) ? 0 : Convert.ToInt64(result);
 			        return yourTotalFiles;
 			    });
 			}
@@ -413,7 +418,7 @@ namespace Meshwork.Backend.Feature.FileBrowsing.Filesystem
 			        var command = connection.CreateCommand();
 			        command.CommandText = query;
 			        var result = ExecuteScalar(command);
-			        yourTotalBytes = (result is DBNull) ? 0 : (long)result;
+			        yourTotalBytes = (result == null || result is DBNull) ? 0 : Convert.ToInt64(result);
 			        return yourTotalBytes;
 			    });
 			}
@@ -492,7 +497,7 @@ namespace Meshwork.Backend.Feature.FileBrowsing.Filesystem
 					";
 					ExecuteNonQuery(command);
 
-					command.CommandText = "INSERT INTO properties (name, value) VALUES (\"version\", @version)";
+					command.CommandText = "INSERT INTO properties (name, value) VALUES ('version', @version)";
 					AddParameter (command, "@version", SCHEMA_VERSION);
 					ExecuteNonQuery(command);
 
@@ -580,16 +585,18 @@ namespace Meshwork.Backend.Feature.FileBrowsing.Filesystem
 		{
 			var param = command.CreateParameter();
 			param.ParameterName = name;
-			param.Value = value;
+			param.Value = value ?? DBNull.Value;
 			command.Parameters.Add(param);
 		}
 
 		public DataSet ExecuteDataSet (IDbCommand command)
 		{
 			LoggingService.LogDebug("ExecuteDataSet: {0}", GetCommandTextWithParameters(command));
-			IDbDataAdapter adapter = new SqliteDataAdapter((SqliteCommand)command);
+			using var reader = command.ExecuteReader();
+			var table = new DataTable();
+			table.Load(reader);
 			var ds = new DataSet();
-			adapter.Fill(ds);
+			ds.Tables.Add(table);
 			return ds;
 		}
 

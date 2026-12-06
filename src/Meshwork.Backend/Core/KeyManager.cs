@@ -1,28 +1,42 @@
 ﻿using System;
-using System.Security.Cryptography;
 
 namespace Meshwork.Backend.Core
 {
     public class KeyManager
     {
         private readonly ISettings settings;
-        private readonly bool _isKeyEncrypted;
 
         public KeyManager(ISettings settings)
         {
-            this.settings = settings;
+            this.settings = settings ?? throw new ArgumentNullException(nameof(settings));
+            Identity = LoadOrCreateIdentity();
         }
 
-        public RSAParameters EncryptionParameters
+        public CryptoIdentity Identity { get; private set; }
+
+        public string NodeId => Identity.NodeId;
+
+        private CryptoIdentity LoadOrCreateIdentity()
         {
-            get {
-                if (settings.PrivateKey == null) {
-                    throw new InvalidOperationException();
+            var raw = settings.PrivateKey;
+            if (!string.IsNullOrWhiteSpace(raw) && !raw.TrimStart().StartsWith("<", StringComparison.Ordinal)) {
+                try {
+                    return CryptoIdentity.FromPrivateKeyBase64(raw);
+                } catch (Exception ex) {
+                    LoggingService.LogWarning("Existing private key was invalid ({0}); generating a new Ed25519 identity.", ex.Message);
                 }
-                var rsa = new RSACryptoServiceProvider();
-                rsa.FromXmlString(settings.PrivateKey);
-                return rsa.ExportParameters(true);
             }
+
+            var generated = CryptoIdentity.Generate();
+            settings.PrivateKey = generated.ExportPrivateKeyBase64();
+            return generated;
+        }
+
+        public CryptoIdentity RegenerateIdentity()
+        {
+            Identity = CryptoIdentity.Generate();
+            settings.PrivateKey = Identity.ExportPrivateKeyBase64();
+            return Identity;
         }
     }
 }

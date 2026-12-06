@@ -37,8 +37,9 @@ namespace Meshwork.Backend.Feature.FileBrowsing.Filesystem
 			Reload(row);
 		}
 
-		private LocalFile (int id, int parentId, string name, string localPath, long length, string fullPath)
+		private LocalFile (FileSystemProvider fileSystem, int id, int parentId, string name, string localPath, long length, string fullPath)
 		{
+			this.fileSystem = fileSystem;
 			Id = id;
 			ParentId = parentId;
 			fileName = name;
@@ -272,7 +273,7 @@ namespace Meshwork.Backend.Feature.FileBrowsing.Filesystem
 			    lastId = Convert.ToInt32(fs.ExecuteScalar(cmd));
 			}, true);
 
-			return new LocalFile(lastId, parentDirectory.Id, name, localpath, length, fullPath);
+			return new LocalFile(fs, lastId, parentDirectory.Id, name, localpath, length, fullPath);
 		}
 
 		internal static LocalFile ById (FileSystemProvider fs, int id)

@@ -9,72 +9,59 @@
 
 using System;
 using System.Net;
+using System.Threading;
+using System.Threading.Tasks;
 
 namespace Meshwork.Backend.Core.Transport
 {
-	public delegate void TransportCallback (ITransport transport);
-	public delegate void TransportErrorEventHandler (ITransport transport, Exception ex);
+	public delegate void TransportCallback(ITransport transport);
+	public delegate void TransportErrorEventHandler(ITransport transport, Exception ex);
 
 	public interface ITransport
 	{
-		int Send (byte[] buffer);
-		int Send (byte[] buffer, int offset, int size);
-		int Receive (byte[] buffer);
-		int Receive (byte[] buffer, int offset, int size);
+		int Send(byte[] buffer);
+		int Send(byte[] buffer, int offset, int size);
+		int Receive(byte[] buffer);
+		int Receive(byte[] buffer, int offset, int size);
 
-		IAsyncResult BeginSend (byte[] buffer, int offset, int size, AsyncCallback callback, object state);
-		IAsyncResult BeginReceive (byte[] buffer, int offset, int size, AsyncCallback callback, object state);
+		IAsyncResult BeginSend(byte[] buffer, int offset, int size, AsyncCallback callback, object state);
+		IAsyncResult BeginReceive(byte[] buffer, int offset, int size, AsyncCallback callback, object state);
 
-		int EndSend (IAsyncResult asyncResult);
-		int EndReceive (IAsyncResult asyncResult);
-		
-		void SendMessage (byte[] buffer);
+		int EndSend(IAsyncResult asyncResult);
+		int EndReceive(IAsyncResult asyncResult);
+
+		void SendMessage(byte[] buffer);
 		byte[] ReceiveMessage();
 
-		IAsyncResult BeginSendMessage (byte[] buffer, AsyncCallback callback, object state);
-		IAsyncResult BeginReceiveMessage (AsyncCallback callback, object state);
-		
-		void EndSendMessage (IAsyncResult asyncResult);
-		byte[] EndReceiveMessage (IAsyncResult asyncResult);		
-		
-		void Connect (TransportCallback callback);
+		Task SendMessageAsync(byte[] buffer, CancellationToken ct = default);
+		Task<byte[]> ReceiveMessageAsync(CancellationToken ct = default);
 
-		void Disconnect ();
-		void Disconnect (Exception ex);
+		IAsyncResult BeginSendMessage(byte[] buffer, AsyncCallback callback, object state);
+		IAsyncResult BeginReceiveMessage(AsyncCallback callback, object state);
+
+		void EndSendMessage(IAsyncResult asyncResult);
+		byte[] EndReceiveMessage(IAsyncResult asyncResult);
+
+		void Connect(TransportCallback callback);
+
+		void Disconnect();
+		void Disconnect(Exception ex);
 
 		event TransportEventHandler Connected;
 		event TransportErrorEventHandler Disconnected;
 
-		ITransportEncryptor Encryptor {
-			get;
-			set; // XXX: Get rid of this setter
-		}
-		
-		Network Network {
-			get;
-			set;
-		}
+		ITransportEncryptor Encryptor { get; set; }
 
-		ulong ConnectionType {
-			get;
-			set;
-		}
+		Network Network { get; set; }
 
-		bool Incoming {
-			get;
-		}
+		ulong ConnectionType { get; set; }
 
-		EndPoint RemoteEndPoint {
-			get;
-		}
-		
-		TransportState State {
-			get;
-		}
+		bool Incoming { get; }
 
-		IMeshworkOperation Operation {
-			get;
-			set;
-		}
+		EndPoint RemoteEndPoint { get; }
+
+		TransportState State { get; }
+
+		IMeshworkOperation Operation { get; set; }
 	}
 }

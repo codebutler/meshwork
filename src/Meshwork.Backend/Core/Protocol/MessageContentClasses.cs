@@ -9,6 +9,7 @@
 
 using System;
 using System.Collections.Generic;
+using MessagePack;
 using Meshwork.Backend.Core.Destination;
 using Meshwork.Backend.Feature.FileBrowsing.Filesystem;
 using Meshwork.Common;
@@ -39,7 +40,7 @@ namespace Meshwork.Backend.Core.Protocol
 		public ChatRoomInfo[] KnownChatRooms;
 		public MemoInfo[] KnownMemos;
 	}
-	
+
 	public struct ChatAction
 	{
 		public string RoomId;
@@ -48,7 +49,7 @@ namespace Meshwork.Backend.Core.Protocol
 
 	public struct KeyInfo
 	{
-		public string Info; // FIXME: Is this needed?
+		public string Info;
 		public string Key;
 	}
 
@@ -61,36 +62,31 @@ namespace Meshwork.Backend.Core.Protocol
 
 	public struct AuthInfo
 	{
-		public int    ProtocolVersion;
+		public int ProtocolVersion;
 		public string NetworkName;
 		public string NickName;
 	}
 
 	public class SharedDirectoryInfo : ISharedListing
 	{
-	    public string Name { get; }
+		public string Name { get; set; }
 
-	    public string FullPath { get; }
+		public string FullPath { get; set; }
 
-	    public string[] Directories { get;
-	        // FIXME: Remove this setter.
-	        set; }
+		public string[] Directories { get; set; }
 
-	    public SharedFileListing[] Files { get;
-	        // FIXME: Remove this setter.
-	        set; }
+		public SharedFileListing[] Files { get; set; }
 
-	    public long Size {
-			get {
-				return Files == null ? 0 : Files.Length;
-			}
+		[IgnoreMember]
+		public long Size => Files == null ? 0 : Files.Length;
+
+		public SharedDirectoryInfo()
+		{
 		}
 
-		public SharedDirectoryInfo (LocalDirectory dir)
+		public SharedDirectoryInfo(LocalDirectory dir)
 		{
 			Name = dir.Name;
-
-			// FIXME: Ugly: Remove '/local' from begining of path
 			FullPath = "/" + string.Join("/", dir.FullPath.Split('/').Slice(2));
 		}
 	}
@@ -101,82 +97,89 @@ namespace Meshwork.Backend.Core.Protocol
 		public string Query;
 		public int Page;
 
-		public SearchRequestInfo (int id, string query, int page)
+		public SearchRequestInfo()
 		{
-			Id    = id;
+		}
+
+		public SearchRequestInfo(int id, string query, int page)
+		{
+			Id = id;
 			Query = query;
-			Page  = page;
+			Page = page;
 		}
 	}
 
-    public interface ISharedListing
+	public interface ISharedListing
 	{
-		string Name {
-			get;
-		}
-
-		string FullPath {
-			get;
-		}
-
-		long Size {
-			get;
-		}
+		string Name { get; }
+		string FullPath { get; }
+		long Size { get; }
 	}
 
 	public class SharedFileListing : ISharedListing
 	{
-	    public string Name { get; }
+		public string Name { get; set; }
 
-	    public string FullPath { get; }
+		public string FullPath { get; set; }
 
-	    public long Size { get; }
+		public long Size { get; set; }
 
-	    public string InfoHash { get; }
+		public string InfoHash { get; set; }
 
-	    public string SHA1 { get; }
+		public string SHA1 { get; set; }
 
-	    public FileType Type { get; }
+		public FileType Type { get; set; }
 
-	    public int PieceLength { get; }
+		public int PieceLength { get; set; }
 
-	    public string[] Pieces { get; }
+		public string[] Pieces { get; set; }
 
-	    public Dictionary<string, string> Metadata { get; }
+		public Dictionary<string, string> Metadata { get; set; }
 
-	    public SharedFileListing (LocalFile file, bool includePieces)
+		public SharedFileListing()
 		{
-			if (file.InfoHash == null) {
+		}
+
+		public SharedFileListing(LocalFile file, bool includePieces)
+		{
+			if (string.IsNullOrEmpty(file.InfoHash)) {
 				throw new ArgumentException("File must have InfoHash");
 			}
 
 			Name = file.Name;
-			FullPath =  "/" + string.Join("/", file.FullPath.Split('/').Slice(2));
+			FullPath = "/" + string.Join("/", file.FullPath.Split('/').Slice(2));
 			Size = file.Size;
 			InfoHash = file.InfoHash;
 			SHA1 = file.SHA1;
-			Type = FileType.Other; // FIXME: Use real file type.
+			Type = FileType.Other;
 			PieceLength = file.PieceLength;
 
-			if (includePieces)
+			if (includePieces) {
 				Pieces = file.Pieces;
+			}
 		}
 	}
 
 	public struct ConnectionInfo
 	{
-		public ConnectionInfo(string SourceNodeID, string SourceNodeNickname, string DestNodeID, string DestNodeNickname) {
+		public ConnectionInfo()
+		{
+		}
+
+		public ConnectionInfo(string SourceNodeID, string SourceNodeNickname, string DestNodeID, string DestNodeNickname)
+		{
 			this.SourceNodeID = SourceNodeID;
 			this.SourceNodeNickname = SourceNodeNickname;
 			this.DestNodeID = DestNodeID;
 			this.DestNodeNickname = DestNodeNickname;
 		}
+
 		public string SourceNodeID;
 		public string SourceNodeNickname;
 		public string DestNodeID;
 		public string DestNodeNickname;
 	}
-	
+
 	public struct ChatInviteInfo
 	{
 		public string RoomId;
@@ -189,8 +192,7 @@ namespace Meshwork.Backend.Core.Protocol
 	{
 		public string Id;
 		public string Name;
-		//public string Topic;
-		public string[] Users; /* List of NodeIDs */
+		public string[] Users;
 	}
 
 	public struct TransportDataInfo
@@ -198,7 +200,11 @@ namespace Meshwork.Backend.Core.Protocol
 		public string ConnectionID;
 		public byte[] Data;
 
-		public TransportDataInfo (string connectionId, byte[] data)
+		public TransportDataInfo()
+		{
+		}
+
+		public TransportDataInfo(string connectionId, byte[] data)
 		{
 			ConnectionID = connectionId;
 			Data = data;
@@ -210,10 +216,50 @@ namespace Meshwork.Backend.Core.Protocol
 		public string FullPath;
 		public string TransferId;
 
-		public RequestFileInfo (string fullPath, string transferId)
+		public RequestFileInfo()
+		{
+		}
+
+		public RequestFileInfo(string fullPath, string transferId)
 		{
 			FullPath = fullPath;
 			TransferId = transferId;
+		}
+	}
+
+	public struct RequestFileChunkInfo
+	{
+		public string TransferId;
+		public string FullPath;
+		public int PieceIndex;
+
+		public RequestFileChunkInfo()
+		{
+		}
+
+		public RequestFileChunkInfo(string transferId, string fullPath, int pieceIndex)
+		{
+			TransferId = transferId;
+			FullPath = fullPath;
+			PieceIndex = pieceIndex;
+		}
+	}
+
+	public struct FileChunkDataInfo
+	{
+		public string TransferId;
+		public int PieceIndex;
+		public byte[] Data;
+
+		public FileChunkDataInfo()
+		{
+		}
+
+		public FileChunkDataInfo(string transferId, int pieceIndex, byte[] data)
+		{
+			TransferId = transferId;
+			PieceIndex = pieceIndex;
+			Data = data;
 		}
 	}
 }

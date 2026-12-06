@@ -46,7 +46,7 @@ namespace Meshwork.Backend.Core
 	public class Network
 	{
 		// Public variables
-		public static readonly string BroadcastNodeID = new string('0', 128);
+		public static readonly string BroadcastNodeID = new string('0', 64);
 		public bool AllowUploading = true;
 		public int MaxSimltaniousUploads = 2;
 		public int MaxSimltaniousUploadsPerUser = 1;
@@ -113,6 +113,7 @@ namespace Meshwork.Backend.Core
 			MessageTypesToAck.Add(MessageType.RequestFile);
 			MessageTypesToAck.Add(MessageType.NewSessionKey);
 			MessageTypesToAck.Add(MessageType.Test);
+			MessageTypesToAck.Add(MessageType.RequestFileChunk);
 
 			// These message types may only be sent to people
 			// we are directly connected to. They are not encrypted.
@@ -223,52 +224,92 @@ namespace Meshwork.Backend.Core
 
 		public IDictionary<string, Node> Nodes {
 			get {
-				return new ReadOnlyDictionary<string, Node>(nodes);
+				lock (nodes) {
+					return new Dictionary<string, Node>(nodes);
+				}
 			}
 		}
 
 		internal void AddNode (Node node)
 		{
-			nodes.Add(node.NodeID, node);
+			lock (nodes) {
+				if (nodes.ContainsKey(node.NodeID)) {
+					return;
+				}
+				nodes.Add(node.NodeID, node);
+			}
 			
 			LoggingService.LogInfo("User online: " + node.NickName);
 					
-			if (UserOnline != null)
-				UserOnline (this, node);
+			UserOnline?.Invoke(this, node);
 		}
 
 		internal void RemoveNode (Node node)
 		{
-			nodes.Remove(node.NodeID);
+			lock (nodes) {
+				nodes.Remove(node.NodeID);
+			}
 		}
 
 		public Node GetNode(string nodeId)
 		{
-		    if (!nodes.ContainsKey(nodeId)) {
+			if (string.IsNullOrEmpty(nodeId)) {
 				return null;
 			}
-		    return nodes[nodeId];
+			lock (nodes) {
+				return nodes.TryGetValue(nodeId, out var n) ? n : null;
+			}
 		}
 
 		public IDictionary<string, TrustedNodeInfo> TrustedNodes {
 			get {
-				return new ReadOnlyDictionary<string, TrustedNodeInfo>(trustedNodes);
+				lock (trustedNodes) {
+					return new Dictionary<string, TrustedNodeInfo>(trustedNodes);
+				}
 			}
 		}
 
-		internal void AddTrustedNode(TrustedNodeInfo info)
+		public void AddTrustedNode(TrustedNodeInfo info)
 		{
 			if (info.NodeId == Core.MyNodeID)
 				throw new InvalidOperationException("Cannot add a TrustedNodeInfo with your own key!");
 
-		    trustedNodes.Add(info.NodeId, info);
+			Node existingNode = null;
+			lock (trustedNodes) {
+				trustedNodes[info.NodeId] = info;
+			}
 			
-			if (nodes.ContainsKey(info.NodeId)) {
-				var node = nodes[info.NodeId];
-				if (!node.FinishedKeyExchange) {
-					node.CreateNewSessionKey();
+			lock (nodes) {
+				nodes.TryGetValue(info.NodeId, out existingNode);
+			}
+			if (existingNode != null && !existingNode.FinishedKeyExchange) {
+				existingNode.CreateNewSessionKey();
+			}
+		}
+
+		public bool RemoveTrustedNode(string nodeId)
+		{
+			if (string.IsNullOrEmpty(nodeId))
+				return false;
+
+			bool removed;
+			lock (trustedNodes) {
+				removed = trustedNodes.Remove(nodeId);
+			}
+
+			Node node = null;
+			lock (nodes) {
+				nodes.TryGetValue(nodeId, out node);
+			}
+			node?.ClearSessionKey();
+
+			foreach (var connection in LocalConnections) {
+				if (connection.NodeRemote != null && connection.NodeRemote.NodeID == nodeId) {
+					connection.Disconnect(new Exception("Remote node is no longer trusted."));
 				}
 			}
+
+			return removed;
 		}
 
 		internal void UpdateTrustedNodes(IDictionary<string, TrustedNodeInfo> newNodes)
@@ -280,17 +321,7 @@ namespace Meshwork.Backend.Core
 				}
 			}
 			foreach (var nodeId in toRemove) {
-				if (nodes.ContainsKey(nodeId)) {
-					var node = nodes[nodeId];
-					node.ClearSessionKey();
-				}
-				trustedNodes.Remove(nodeId);
-			}
-
-			foreach (var connection in LocalConnections) {
-				if (connection.NodeRemote != null && toRemove.Contains(connection.NodeRemote.NodeID)) {
-					connection.Disconnect(new Exception("Remote node is no longer trusted."));
-				}
+				RemoveTrustedNode(nodeId);
 			}
 
 			foreach (var pair in newNodes) {
@@ -619,20 +650,19 @@ namespace Meshwork.Backend.Core
 			*/
 		}
 
-		//XXX: This method is a huge mess.
 		public void SendRoutedMessage(Message message)
 		{
-			if (nodes.ContainsKey(message.To)) {
-				if (UnencryptedMessageTypes.IndexOf(message.Type) == -1 && 
+			var targetNode = GetNode(message.To);
+			if (targetNode != null) {
+				if (UnencryptedMessageTypes.IndexOf(message.Type) == -1 &&
 				    InsecureMessageTypes.IndexOf(message.Type) == -1 &&
-				    LocalOnlyMessageTypes.IndexOf(message.Type) == -1 && 
-				    Nodes[message.To].FinishedKeyExchange == false) 
-				{
-					throw new KeyNotAvaliableException(Nodes[message.To], message.Type);
+				    LocalOnlyMessageTypes.IndexOf(message.Type) == -1 &&
+				    !targetNode.FinishedKeyExchange) {
+					throw new KeyNotAvaliableException(targetNode, message.Type);
 				}
 
 				// Don't route the same message twice.
-				if (routedMessages.ContainsKey(message.MessageID) == false) {
+				if (!routedMessages.ContainsKey(message.MessageID)) {
 					routedMessages.Add(message.MessageID);
 				} else {
 					return;
@@ -645,39 +675,114 @@ namespace Meshwork.Backend.Core
 				if (message.To == BroadcastNodeID) {
 					throw new Exception("Invalid To");
 				}
-				
+
 				// Send LocalOnly message types regardless of ConnectionState
 				if (LocalOnlyMessageTypes.IndexOf(message.Type) > -1) {
-
 					foreach (var connection in LocalConnections) {
-						if (connection.NodeRemote != null) {
-							if (connection.NodeRemote.NodeID == message.To) {
-								connection.SendMessage(message);
-								return;
-							}
+						if (connection.NodeRemote != null && connection.NodeRemote.NodeID == message.To) {
+							connection.SendMessage(message);
+							return;
 						}
 					}
-					throw new Exception("No connection to " + Nodes[message.To]);
-
+					throw new Exception("No connection to " + targetNode);
 				}
-			    // If we're connected directly to this person, send it through that connection.
-			    foreach (var c in LocalConnections) {
-			        if (c.ConnectionState == ConnectionState.Ready && c.NodeRemote != null) {
-			            if (c.NodeRemote.NodeID == message.To) {
-			                c.SendMessage(message);
-			                return;
-			            }
-			        }
-			    }
 
-			    // Otherwise, broadcast it (this will go away once we have real routing).
-			    routedMessages.Remove(message.MessageID);
-			    SendBroadcast(message, null);
+				// Direct local ready connection first
+				foreach (var c in LocalConnections) {
+					if (c.ConnectionState == ConnectionState.Ready && c.NodeRemote != null && c.NodeRemote.NodeID == message.To) {
+						c.SendMessage(message);
+						return;
+					}
+				}
+
+				// Shortest-path multi-hop route via BFS over known topology
+				var nextHop = FindNextHopConnection(message.To);
+				if (nextHop != null) {
+					nextHop.SendMessage(message);
+					return;
+				}
+
+				// Fallback broadcast when topology has not converged yet
+				routedMessages.Remove(message.MessageID);
+				SendBroadcast(message, null);
 			} else {
 				throw new Exception("Node " + message.To + " does not exist on the network!");
 			}
-			
-			//throw new Exception("Message was not sent for some reason :( " + Message.Type);
+		}
+
+		internal LocalNodeConnection FindNextHopConnection(string targetNodeId)
+		{
+			if (string.IsNullOrEmpty(targetNodeId) || targetNodeId == LocalNode.NodeID) {
+				return null;
+			}
+
+			var snapshot = Connections;
+			var adjacency = new Dictionary<string, List<string>>();
+			var directHops = new Dictionary<string, LocalNodeConnection>();
+
+			foreach (var conn in snapshot) {
+				if (conn.NodeLocal == null || conn.NodeRemote == null) {
+					continue;
+				}
+
+				if (conn is LocalNodeConnection localConn) {
+					if (localConn.ConnectionState != ConnectionState.Ready) {
+						continue;
+					}
+					directHops[localConn.NodeRemote.NodeID] = localConn;
+				} else if (conn.ConnectionState != ConnectionState.Remote) {
+					continue;
+				}
+
+				var a = conn.NodeLocal.NodeID;
+				var b = conn.NodeRemote.NodeID;
+				if (!adjacency.TryGetValue(a, out var listA)) {
+					listA = new List<string>();
+					adjacency[a] = listA;
+				}
+				listA.Add(b);
+
+				if (!adjacency.TryGetValue(b, out var listB)) {
+					listB = new List<string>();
+					adjacency[b] = listB;
+				}
+				listB.Add(a);
+			}
+
+			if (directHops.TryGetValue(targetNodeId, out var direct)) {
+				return direct;
+			}
+
+			var visited = new HashSet<string> { LocalNode.NodeID };
+			var firstHop = new Dictionary<string, LocalNodeConnection>();
+			var queue = new Queue<string>();
+
+			foreach (var kvp in directHops) {
+				visited.Add(kvp.Key);
+				firstHop[kvp.Key] = kvp.Value;
+				queue.Enqueue(kvp.Key);
+			}
+
+			while (queue.Count > 0) {
+				var current = queue.Dequeue();
+				if (current == targetNodeId) {
+					return firstHop[current];
+				}
+				if (!adjacency.TryGetValue(current, out var neighbors)) {
+					continue;
+				}
+				foreach (var neighbor in neighbors) {
+					if (visited.Add(neighbor)) {
+						firstHop[neighbor] = firstHop[current];
+						if (neighbor == targetNodeId) {
+							return firstHop[neighbor];
+						}
+						queue.Enqueue(neighbor);
+					}
+				}
+			}
+
+			return null;
 		}
 
 		public void SendBroadcast(Message message)
@@ -715,19 +820,17 @@ namespace Meshwork.Backend.Core
 			if (FirstNode == SecondNode) {
 				return true;
 			}
-		    seenNodes.Clear();
-		    var bb = SearchNode(FirstNode, SecondNode);
-		    return bb;
+			var visited = new HashSet<Node>();
+			return SearchNode(FirstNode, SecondNode, visited);
 		}
 
-		private bool SearchNode(Node NodeToSearch, Node NodeToFind)
+		private bool SearchNode(Node NodeToSearch, Node NodeToFind, HashSet<Node> visited)
 		{
-			if (NodeToSearch == null | NodeToFind == null) {
+			if (NodeToSearch == null || NodeToFind == null) {
 				return false;
 			}
-			if (seenNodes.IndexOf(NodeToSearch) < 0) {
-				seenNodes.Add(NodeToSearch);
-				 foreach (var CurrentConnection in NodeToSearch.GetConnections()) {
+			if (visited.Add(NodeToSearch)) {
+				foreach (var CurrentConnection in NodeToSearch.GetConnections()) {
 					if (NodeToSearch == CurrentConnection.NodeRemote) {
 						if (CurrentConnection.NodeLocal == NodeToFind) {
 							return true;
@@ -739,13 +842,13 @@ namespace Meshwork.Backend.Core
 					}
 				}
 
-				 foreach (var CurrentConnection in NodeToSearch.GetConnections()) {
+				foreach (var CurrentConnection in NodeToSearch.GetConnections()) {
 					if (NodeToSearch == CurrentConnection.NodeRemote) {
-						if (SearchNode(CurrentConnection.NodeLocal, NodeToFind)) {
+						if (SearchNode(CurrentConnection.NodeLocal, NodeToFind, visited)) {
 							return true;
 						}
 					} else {
-						if (SearchNode(CurrentConnection.NodeRemote, NodeToFind)) {
+						if (SearchNode(CurrentConnection.NodeRemote, NodeToFind, visited)) {
 							return true;
 						}
 					}
@@ -883,7 +986,7 @@ namespace Meshwork.Backend.Core
 
 		public void SendInfoToTrustedNodes()
 		{
-			foreach (var n in nodes.Values) {
+			foreach (var n in Nodes.Values) {
 				if (n.FinishedKeyExchange) {
 					SendInfoToTrustedNode(n);
 				}
@@ -1024,31 +1127,46 @@ namespace Meshwork.Backend.Core
 
 			if (stateObject.KnownMemos != null) {
 				foreach (var memoInfo in stateObject.KnownMemos) {
+					var memo = new Memo(this, memoInfo);
+					if (!memo.Verify()) {
+						LoggingService.LogWarning("Ignored invalid memo signature during Hello sync.");
+						continue;
+					}
 					lock (memos) {
 						if (memos.ContainsKey(memoInfo.ID)) {
 							var existingMemo = memos[memoInfo.ID];
 							existingMemo.Subject = memoInfo.Subject;
 							existingMemo.Text = memoInfo.Text;
-							OnMemoUpdated (existingMemo);
+							OnMemoUpdated(existingMemo);
 						} else {
-							var memo = new Memo (this, memoInfo);
 							AddMemo(memo);
-						}	
+						}
 					}
 				}
 			}
 		}
 
-		internal void ForwardMessage(Message m, LocalNodeConnection connection) {
-			if (m.To != LocalNode.NodeID) {
-				if (m.To == BroadcastNodeID) {
-					SendBroadcast(m, connection.NodeRemote);
-				} else {
-					SendRoutedMessage(m);
-				}
-			} else {
+		internal void ForwardMessage(Message m, LocalNodeConnection connection)
+		{
+			if (m.To == LocalNode.NodeID) {
 				throw new InvalidOperationException();
 			}
+
+			if (m.To == BroadcastNodeID) {
+				SendBroadcast(m, connection.NodeRemote);
+				return;
+			}
+
+			var nextHop = FindNextHopConnection(m.To);
+			if (nextHop != null && nextHop != connection) {
+				if (!routedMessages.ContainsKey(m.MessageID)) {
+					routedMessages.Add(m.MessageID);
+					nextHop.SendMessage(m);
+				}
+				return;
+			}
+
+			SendBroadcast(m, connection.NodeRemote);
 		}
 
 		// XXX: Refactor this entire method!
@@ -1074,24 +1192,26 @@ namespace Meshwork.Backend.Core
 				processedMessages.Add(message.MessageID);
 
 				if (message.To == BroadcastNodeID || message.To != LocalNode.NodeID) {
-					SendBroadcast(message, connection.NodeRemote);
+					if (message.DecrementTtl()) {
+						ForwardMessage(message, connection);
+					} else {
+						LoggingService.LogWarning("Dropped message {0} because TTL reached 0.", message.MessageID);
+					}
 					if (message.To != BroadcastNodeID)
 						return;
 				}
 
 				TrustedNodeInfo trustedNode = null;
-				if (trustedNodes.ContainsKey(message.From)) {
-					trustedNode = trustedNodes[message.From];
+				lock (trustedNodes) {
+					trustedNodes.TryGetValue(message.From, out trustedNode);
 				}
 
 				var content = message.Content;
 
 				if (message.From == LocalNode.NodeID) {
 					if (message.To != BroadcastNodeID) {
-						// This shouldnt have happened, ever.
 						throw new Exception ("Attempt to process our own message. Type: " + message.Type); 
 					}
-				    // It's normal to receive our own messages again. Routing ain't so smart.
 				    return;
 				}
 
@@ -1101,13 +1221,9 @@ namespace Meshwork.Backend.Core
 					messageFrom = GetNode(message.From);
 
 					if (messageFrom == null) {
-						// We don't know about this node! Lets add it.. oh, let's do.
-
 						if (trustedNode != null) {
-							// If its a trusted node that means we verified the message's signature,
-							// so we know its valid (and thus know this node actually exists).
 							var node = new Node (this, message.From);
-							node.NickName = trustedNode.Identifier;
+							node.NickName = string.IsNullOrWhiteSpace(trustedNode.Identifier) ? message.From[..12] : trustedNode.Identifier;
 							node.Verified = true;
 							AddNode(node);
 							messageFrom = node;
@@ -1115,14 +1231,8 @@ namespace Meshwork.Backend.Core
 							node.CreateNewSessionKey();
 
 						} else {
-							// Even if we can't verify that this node exists, we add it anyway.
-							// This has certain potential security issues, such as a flood of messages from random IDs,
-							// but there is really no way around that.
-							// The node will be marked Verified = false by default, so the GUI can ignore it.
-							// (This is added so things like ChatMessages work properly)
-
 							var node = new Node (this, message.From);
-							node.NickName = "[" + message.From + "]";
+							node.NickName = "[" + message.From[..12] + "]";
 							AddNode(node);
 							messageFrom = node;
 						}
@@ -1148,12 +1258,10 @@ namespace Meshwork.Backend.Core
 					messageFrom.RemotelyUntrusted = false;
 				}
 				
-				if (connection != null && (message.From == connection.RemoteNodeInfo.NodeId & message.To == LocalNode.NodeID & message.Type == MessageType.CriticalError)) {
+				if (connection != null && connection.RemoteNodeInfo != null && (message.From == connection.RemoteNodeInfo.NodeId && message.To == LocalNode.NodeID && message.Type == MessageType.CriticalError)) {
 					var error = ((MeshworkError)(content));
 					LoggingService.LogError("RECIEVED CRITICAL ERROR", error.Message);
-					if (ReceivedCriticalError != null) {
-						ReceivedCriticalError(connection, error);
-					}
+					ReceivedCriticalError?.Invoke(connection, error);
 					connection.Disconnect (error.ToException ());
 					return;
 				}
@@ -1254,6 +1362,12 @@ namespace Meshwork.Backend.Core
 					case MessageType.FileDetails:
 						Core.FileSystem.ProcessFileDetailsMessage(this, messageFrom, (SharedFileListing)content);
 						break;
+					case MessageType.RequestFileChunk:
+						processor.ProcessRequestFileChunkMessage(messageFrom, (RequestFileChunkInfo)content);
+						break;
+					case MessageType.FileChunkData:
+						processor.ProcessFileChunkDataMessage(messageFrom, (FileChunkDataInfo)content);
+						break;
 					case MessageType.RequestAvatar:
 						processor.ProcessRequestAvatarMessage(messageFrom);
 						break;
@@ -1267,19 +1381,12 @@ namespace Meshwork.Backend.Core
 						LoggingService.LogWarning("Received unhandled Message type: {0}, content: {1}", message.Type, content);
 						break;
 				}
-				
 
-	//			 else if (Message.Type == MessageTypes.networkState) 
-	//				AppendNetworkState(((NetworkState)(content)));
-
-	//			//TODO: Why are we checking mesage types
-	//			if (message.Type != MessageType.Ack & message.Type != MessageType.Ping & message.Type != MessageType.Pong & message.Type != MessageType.Auth & message.Type != MessageType.AuthReply) {
-				if (nodes.ContainsKey(message.From)) {
+				if (GetNode(message.From) != null) {
 					if (TrustedNodes.ContainsKey(message.From) && MessageTypesToAck.IndexOf(message.Type) > -1) {
 						SendRoutedMessage((MessageBuilder.CreateAckMessage(message.MessageID, messageFrom)));
 					}
 				}
-	//			}
 			} catch (Exception ex) {
 				// XXX: Better error handling!
 				var messageType = (message != null) ? message.Type.ToString() : "(Unknown)";
@@ -1327,13 +1434,12 @@ namespace Meshwork.Backend.Core
 			}
 
 			foreach (var n in usersToDelete) {
-				// XXX: Refactor all this into a DeleteNode() method.
-				foreach (var c in n.GetConnections ()) {
+				foreach (var c in n.GetConnections()) {
 					if (c != null && Connections.Contains(c)) {
 						RemoveConnection(c);
 					}
 				}
-				if (Nodes.ContainsKey(n.NodeID)) {
+				if (GetNode(n.NodeID) != null) {
 					RemoveNode(n);
 
 					lock (memos) {
@@ -1344,75 +1450,86 @@ namespace Meshwork.Backend.Core
 							}
 						}
 						memosToRemove.ForEach(delegate (Memo m) { RemoveMemo(m); });
-						memosToRemove = null;
 					}
-					
-					LoggingService.LogInfo("{0} has disconnected from the network.", n);
-			
-					if (UserOffline != null) {
-						UserOffline(this, n);
-					}
-				}
 
-				Cleanup();
+					LoggingService.LogInfo("{0} has disconnected from the network.", n);
+					UserOffline?.Invoke(this, n);
+				}
 			}
-			if (CleanupFinished != null) {
-				CleanupFinished(this, new EventArgs());
-			}
+			CleanupFinished?.Invoke(this, EventArgs.Empty);
 		}
 
 		private void ProcessNewConnection(ConnectionInfo connection)
 		{
-			lock (nodes) {
-				var DestNode = GetNode(connection.DestNodeID);
-				var SourceNode = GetNode(connection.SourceNodeID);
-
-				if (DestNode != LocalNode & SourceNode != LocalNode) {
-					if (DestNode != SourceNode) {
-
-						if (FindConnection(connection.SourceNodeID, connection.DestNodeID) == null) {
-
-							if (SourceNode == null) {
-								SourceNode = new Node(this, connection.SourceNodeID);
-								SourceNode.NickName = connection.SourceNodeNickname;
-								AddNode(SourceNode);
-								if (TrustedNodes.ContainsKey(SourceNode.NodeID)) {
-									SourceNode.CreateNewSessionKey();
-								}
-							} else {
-								SourceNode.NickName = connection.SourceNodeNickname;
-							}
-							
-							if (DestNode == null) {
-								DestNode = new Node(this, connection.DestNodeID);
-								DestNode.NickName = connection.DestNodeNickname;
-								AddNode(DestNode);
-								if (TrustedNodes.ContainsKey(DestNode.NodeID)) {
-									DestNode.CreateNewSessionKey();
-								}
-							} else {
-								DestNode.NickName = connection.DestNodeNickname;
-							}
-
-							var c = new RemoteNodeConnection(this);
-							c.NodeLocal = SourceNode;
-							c.NodeRemote = DestNode;
-							c.ConnectionState = ConnectionState.Remote;
-							AddConnection(c);
-						} else {
-							// I am not really sure if this is actually useful...
-							SourceNode.NickName = connection.SourceNodeNickname;
-							DestNode.NickName = connection.DestNodeNickname;
-						}
-					} else {
-						LoggingService.LogWarning("Someone told me about an invalid connection - both sides are the same?! Thats no good!! " + connection.SourceNodeNickname + " <-> " + connection.DestNodeNickname);
-					}
-				} else {
+			if (string.IsNullOrEmpty(connection.SourceNodeID) || string.IsNullOrEmpty(connection.DestNodeID)) {
+				return;
+			}
+			if (connection.SourceNodeID == connection.DestNodeID ||
+			    connection.SourceNodeID == LocalNode.NodeID ||
+			    connection.DestNodeID == LocalNode.NodeID) {
+				if (connection.SourceNodeID == LocalNode.NodeID || connection.DestNodeID == LocalNode.NodeID) {
 					if (FindConnection(connection.SourceNodeID, connection.DestNodeID) == null) {
 						LoggingService.LogWarning("THAT CONNECTION DOESNT EXIST!!!" + connection.SourceNodeNickname + " <-> " + connection.DestNodeNickname);
 						SendBroadcast(MessageBuilder.CreateConnectionDownMessage(connection.SourceNodeID, connection.DestNodeID), LocalNode);
 					}
+				} else {
+					LoggingService.LogWarning("Someone told me about an invalid connection - both sides are the same?! " + connection.SourceNodeNickname + " <-> " + connection.DestNodeNickname);
 				}
+				return;
+			}
+
+			Node newTrustedSource = null;
+			Node newTrustedDest = null;
+
+			lock (nodes) {
+				if (FindConnection(connection.SourceNodeID, connection.DestNodeID) == null) {
+					var SourceNode = GetNode(connection.SourceNodeID);
+					var DestNode = GetNode(connection.DestNodeID);
+
+					if (SourceNode == null) {
+						SourceNode = new Node(this, connection.SourceNodeID);
+						SourceNode.NickName = string.IsNullOrWhiteSpace(connection.SourceNodeNickname) ? connection.SourceNodeID[..12] : connection.SourceNodeNickname;
+						AddNode(SourceNode);
+						if (TrustedNodes.ContainsKey(SourceNode.NodeID)) {
+							newTrustedSource = SourceNode;
+						}
+					} else if (!string.IsNullOrWhiteSpace(connection.SourceNodeNickname)) {
+						SourceNode.NickName = connection.SourceNodeNickname;
+					}
+
+					if (DestNode == null) {
+						DestNode = new Node(this, connection.DestNodeID);
+						DestNode.NickName = string.IsNullOrWhiteSpace(connection.DestNodeNickname) ? connection.DestNodeID[..12] : connection.DestNodeNickname;
+						AddNode(DestNode);
+						if (TrustedNodes.ContainsKey(DestNode.NodeID)) {
+							newTrustedDest = DestNode;
+						}
+					} else if (!string.IsNullOrWhiteSpace(connection.DestNodeNickname)) {
+						DestNode.NickName = connection.DestNodeNickname;
+					}
+
+					var c = new RemoteNodeConnection(this);
+					c.NodeLocal = SourceNode;
+					c.NodeRemote = DestNode;
+					c.ConnectionState = ConnectionState.Remote;
+					AddConnection(c);
+				} else {
+					var SourceNode = GetNode(connection.SourceNodeID);
+					var DestNode = GetNode(connection.DestNodeID);
+					if (SourceNode != null && !string.IsNullOrWhiteSpace(connection.SourceNodeNickname)) {
+						SourceNode.NickName = connection.SourceNodeNickname;
+					}
+					if (DestNode != null && !string.IsNullOrWhiteSpace(connection.DestNodeNickname)) {
+						DestNode.NickName = connection.DestNodeNickname;
+					}
+				}
+			}
+
+			if (newTrustedSource != null && !newTrustedSource.FinishedKeyExchange) {
+				newTrustedSource.CreateNewSessionKey();
+			}
+			if (newTrustedDest != null && !newTrustedDest.FinishedKeyExchange) {
+				newTrustedDest.CreateNewSessionKey();
 			}
 		}
 

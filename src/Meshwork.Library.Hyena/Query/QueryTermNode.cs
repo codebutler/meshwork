@@ -140,8 +140,8 @@ namespace Meshwork.Library.Hyena.Query
         }
 
         public QueryField Field {
-            get { return field; }
-            set { field = value; }
+            get { return this.field; }
+            set { this.field = value; }
         }
 
         public Operator Operator {

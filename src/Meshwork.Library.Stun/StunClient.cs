@@ -1,12 +1,14 @@
 using System;
 using System.Net;
 using System.Net.Sockets;
+using System.Threading;
+using System.Threading.Tasks;
 
 namespace Meshwork.Library.Stun
 {
 	public class StunClient
 	{
-		static string stunServer = "stun.ekiga.net";
+		static string stunServer = "stun.l.google.com:19302";
 		public static string StunServer {
 			get {
 				return stunServer;
@@ -15,32 +17,52 @@ namespace Meshwork.Library.Stun
 				stunServer = value;
 			}
 		}
-		
+
 		public static IPAddress GetExternalAddress ()
 		{
-			var entry = Dns.GetHostEntry (stunServer);
-			var endPoint = new IPEndPoint (entry.AddressList [0], 3478);
-			var client = new UdpClient ();
-			client.Connect (endPoint);
+			return GetExternalAddressAsync().GetAwaiter().GetResult();
+		}
 
-			var header = new MessageHeader ();
-			header.MessageType = MessageType.BindingRequest;
+		public static async Task<IPAddress> GetExternalAddressAsync (CancellationToken ct = default)
+		{
+			var host = stunServer;
+			var port = 3478;
+			var colonIndex = host.LastIndexOf(':');
+			if (colonIndex > 0 && int.TryParse(host.Substring(colonIndex + 1), out var parsedPort)) {
+				port = parsedPort;
+				host = host.Substring(0, colonIndex);
+			}
 
-			var bytes = header.GetBytes ();
-			client.Send (bytes, bytes.Length);
+			using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+			timeoutCts.CancelAfter(TimeSpan.FromSeconds(5));
 
-			bytes = client.Receive (ref endPoint);
+			var entry = await Dns.GetHostEntryAsync(host, timeoutCts.Token).ConfigureAwait(false);
+			if (entry.AddressList.Length == 0) {
+				throw new Exception($"Unable to resolve STUN server: {host}");
+			}
 
-			header = new MessageHeader (bytes);
+			var endPoint = new IPEndPoint(entry.AddressList[0], port);
+			using var client = new UdpClient(endPoint.AddressFamily);
+			client.Connect(endPoint);
+
+			var header = new MessageHeader {
+				MessageType = MessageType.BindingRequest
+			};
+
+			var bytes = header.GetBytes();
+			await client.SendAsync(bytes, timeoutCts.Token).ConfigureAwait(false);
+
+			var result = await client.ReceiveAsync(timeoutCts.Token).ConfigureAwait(false);
+			header = new MessageHeader(result.Buffer);
 			if (header.MessageType == MessageType.BindingResponse) {
 				foreach (var attribute in header.MessageAttributes) {
-					if (attribute is MappedAddressAttribute) {
-						return (attribute as AddressAttributeBase).Address;
+					if (attribute is MappedAddressAttribute mapped) {
+						return mapped.Address;
 					}
 				}
-				throw new Exception ("Resposne was missing Mapped-address!");
+				throw new Exception("Response was missing Mapped-address!");
 			}
-		    throw new Exception ("Wrong response message!");
+			throw new Exception("Wrong response message!");
 		}
 	}
 }

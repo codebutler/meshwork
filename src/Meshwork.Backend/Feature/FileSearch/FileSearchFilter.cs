@@ -32,10 +32,10 @@ namespace Meshwork.Backend.Feature.FileSearch
 
 		public FileSearchFilterField Field {
 			get {
-				return field;
+				return this.field;
 			}
 			set {
-				field = value;
+				this.field = value;
 			}
 		}
 
