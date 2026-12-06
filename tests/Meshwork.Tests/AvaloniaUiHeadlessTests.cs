@@ -113,6 +113,10 @@ public class AvaloniaUiHeadlessTests
         var map = mainView.FindControl<ZoomableNetworkMapControl>("NetworkMap");
         Assert.NotNull(map);
         map!.RefreshLayout(autoArrangeIfEmpty: true);
+        var tip = map.BuildNodeTooltip(charlieNode);
+        Assert.NotNull(tip);
+        Assert.Contains("UiLiveAlice → UiLiveBob → UiLiveCharlie", tip);
+        Assert.Contains("2 hops", tip);
         using (var rtb = new RenderTargetBitmap(new PixelSize(800, 500), new Vector(96, 96)))
         {
             rtb.Render(map);

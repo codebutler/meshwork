@@ -49,8 +49,6 @@
                     <MenuItem Header="Post _Memo…" Command="{Binding OpenPostMemoDialogCommand}" />
                     <MenuItem Header="_Join Chatroom…" Command="{Binding OpenJoinChatDialogCommand}" />
                     <Separator />
-                    <MenuItem Header="_Refresh Mesh" Command="{Binding RefreshAllCommand}" />
-                    <Separator />
                     <MenuItem Header="_Quit" Click="OnQuitMenuClick" />
                 </MenuItem>
                 <MenuItem Header="_Edit">

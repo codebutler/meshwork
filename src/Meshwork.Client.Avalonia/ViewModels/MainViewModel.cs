@@ -30,6 +30,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     private readonly string loggerName;
     private readonly UiLogSink logSink;
     private readonly DispatcherTimer refreshTimer;
+    private readonly DispatcherTimer statusBannerClearTimer;
     private readonly HashSet<Network> attachedNetworks = new();
     private readonly Dictionary<IFileTransfer, TransferItemViewModel> transferIndex = new();
     private FileSearch? activeSearch;
@@ -160,7 +161,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     private string? selectedSharedFolder;
 
     [ObservableProperty]
-    private string statusBanner = "Ready";
+    private string statusBanner = string.Empty;
 
     [ObservableProperty]
     private string statusSummary = "Ready";
@@ -309,12 +310,32 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         logSink = new UiLogSink(loggerName, AppendAppLog);
         LoggingService.AddLogger(logSink);
 
+        statusBannerClearTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
+        statusBannerClearTimer.Tick += (_, _) =>
+        {
+            statusBannerClearTimer.Stop();
+            StatusBanner = string.Empty;
+        };
+
         SubscribeCoreEvents();
         SyncInitialState();
 
         refreshTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         refreshTimer.Tick += (_, _) => RefreshPeriodicState();
         refreshTimer.Start();
+    }
+
+    partial void OnStatusBannerChanged(string value)
+    {
+        if (statusBannerClearTimer == null)
+        {
+            return;
+        }
+        statusBannerClearTimer.Stop();
+        if (!string.IsNullOrEmpty(value) && !disposed)
+        {
+            statusBannerClearTimer.Start();
+        }
     }
 
     private static Core CreateDefaultCore(out AvaloniaSettings settings, out AvaloniaAvatarManager avatars)
@@ -1177,8 +1198,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         IsShowingChatroomList = false;
     }
 
-    [RelayCommand]
-    private void RefreshAll()
+    public void SyncViewState()
     {
         LocalNickName = Settings.NickName;
         LocalNodeId = MeshCore.MyNodeID ?? string.Empty;
@@ -1186,7 +1206,6 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         GenerateInvite();
         RebuildNetworkScopedLists();
         RefreshPeriodicState();
-        StatusBanner = "Mesh state refreshed.";
     }
 
     [RelayCommand]
@@ -2223,6 +2242,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         disposed = true;
 
         refreshTimer.Stop();
+        statusBannerClearTimer.Stop();
 
         MeshCore.NetworkAdded -= OnCoreNetworkAdded;
         MeshCore.NetworkRemoved -= OnCoreNetworkRemoved;

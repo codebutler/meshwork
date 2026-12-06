@@ -131,8 +131,10 @@ public class TransfersIndexingAndConsoleTests
         node.Settings.LastShareScan = DateTime.MinValue;
         node.Core.RescanSharedDirectories();
         await TestNodeHarness.WaitUntilAsync(
-            () => node.Core.FileSystem.GetFile("/local/Shared/report-2026.txt") is LocalFile lf &&
-                  !string.IsNullOrEmpty(lf.InfoHash),
+            () => !node.Core.ShareHasher.Going &&
+                  node.Core.FileSystem.GetFile("/local/Shared/report-2026.txt") is LocalFile lf &&
+                  !string.IsNullOrEmpty(lf.InfoHash) &&
+                  lf.Pieces != null && lf.Pieces.Length > 0,
             timeoutMs: 10000);
 
         var indexed = (LocalFile)node.Core.FileSystem.GetFile("/local/Shared/report-2026.txt");

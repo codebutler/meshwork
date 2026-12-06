@@ -420,16 +420,11 @@ public class ZoomableNetworkMapControl : Control
             ComputeLayoutPositions(autoArrangeIfEmpty: true);
         }
 
-        string? activeRouteSummary = null;
         using (context.PushTransform(Matrix.CreateScale(zoom, zoom) * Matrix.CreateTranslation(pan.X, pan.Y)))
         {
             foreach (var net in core.Networks)
             {
-                var summary = RenderNetwork(context, core, net);
-                if (!string.IsNullOrEmpty(summary))
-                {
-                    activeRouteSummary = summary;
-                }
+                RenderNetwork(context, core, net);
             }
         }
 
@@ -448,27 +443,20 @@ public class ZoomableNetworkMapControl : Control
 
         // Subtle zoom badge in bottom-left corner
         DrawZoomHud(context, bounds);
-
-        // Best-path HUD pill when a remote node is selected
-        if (!string.IsNullOrEmpty(activeRouteSummary))
-        {
-            DrawRouteHud(context, bounds, activeRouteSummary);
-        }
     }
 
-    private string? RenderNetwork(DrawingContext context, Core core, Network net)
+    private void RenderNetwork(DrawingContext context, Core core, Network net)
     {
         var nodes = net.Nodes.Values.ToList();
         if (nodes.Count == 0)
         {
-            return null;
+            return;
         }
 
         // Compute best weighted Dijkstra path if a remote node in this network is selected
         RoutePath? bestPath = null;
         var bestPathEdges = new Dictionary<string, (string FromId, string ToId)>(StringComparer.OrdinalIgnoreCase);
         var transitNodeIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        string? routeSummary = null;
 
         if (SelectedNode != null &&
             ReferenceEquals(SelectedNode.Network, net) &&
@@ -477,12 +465,9 @@ public class ZoomableNetworkMapControl : Control
             bestPath = net.GetBestPath(SelectedNode.NodeID);
             if (bestPath != null && bestPath.NodeIds.Count >= 2)
             {
-                var names = new List<string>(bestPath.NodeIds.Count);
                 for (int i = 0; i < bestPath.NodeIds.Count; i++)
                 {
                     var id = bestPath.NodeIds[i];
-                    var hopNode = net.GetNode(id);
-                    names.Add(hopNode?.NickName ?? ShortId(id));
                     if (i > 0 && i < bestPath.NodeIds.Count - 1)
                     {
                         transitNodeIds.Add(id);
@@ -494,8 +479,6 @@ public class ZoomableNetworkMapControl : Control
                         bestPathEdges[eKey] = (id, nextId);
                     }
                 }
-                var hopWord = bestPath.HopCount == 1 ? "hop" : "hops";
-                routeSummary = $"Best path: {string.Join(" → ", names)} ({bestPath.HopCount} {hopWord} • cost {bestPath.TotalCost:0})";
             }
         }
 
@@ -598,12 +581,9 @@ public class ZoomableNetworkMapControl : Control
                 midpoint = DrawBezierConnection(context, rectA, rectB, pen, drawDirectionArrow: false);
             }
 
-            if (conn is LocalNodeConnection readyConn)
+            if (conn is LocalNodeConnection readyConn && readyConn.Latency > 0)
             {
-                var badgeText = isWebRtc
-                    ? (readyConn.Latency > 0 ? $"WebRTC • {readyConn.Latency:0} ms" : "WebRTC")
-                    : (readyConn.Latency > 0 ? $"{readyConn.Latency:0} ms" : "TCP");
-                linkBadges.Add((midpoint, badgeText, isOnBestPath));
+                linkBadges.Add((midpoint, $"{readyConn.Latency:0} ms", isOnBestPath));
             }
         }
 
@@ -671,21 +651,7 @@ public class ZoomableNetworkMapControl : Control
             var subFt = CreateText(subText, 10, PodSubBrush, FontWeight.Normal);
             context.DrawText(subFt, new Point(podRect.Center.X - subFt.Width / 2.0, avRect.Bottom + 3));
 
-            // Classic hover tooltip pill
-            if (hoverNode == node)
-            {
-                var tipFt = CreateText($"{displayName} ({ShortId(node.NodeID)})", 11, Brushes.White, FontWeight.Medium);
-                var tipRect = new Rect(
-                    podRect.Center.X - tipFt.Width / 2.0 - 8,
-                    podRect.Y - tipFt.Height - 10,
-                    tipFt.Width + 16,
-                    tipFt.Height + 6);
-                context.DrawRectangle(NoticeBgBrush, NoticeBorderPen, tipRect, 8, 8);
-                context.DrawText(tipFt, new Point(tipRect.X + 8, tipRect.Y + 3));
-            }
         }
-
-        return routeSummary;
     }
 
     private static string MakeEdgeKey(string idA, string idB) =>
@@ -795,16 +761,6 @@ public class ZoomableNetworkMapControl : Control
         return EvalBezier(start, cp1, cp2, end, 0.5);
     }
 
-    private void DrawRouteHud(DrawingContext context, Rect bounds, string summary)
-    {
-        var ft = CreateText(summary, 11.5, RouteHudTextBrush, FontWeight.SemiBold);
-        var w = Math.Min(bounds.Width - 24, ft.Width + 20);
-        var h = ft.Height + 10;
-        var rect = new Rect((bounds.Width - w) / 2.0, 12, w, h);
-        context.DrawRectangle(NoticeBgBrush, RouteHudBorderPen, rect, 8, 8);
-        context.DrawText(ft, new Point(rect.X + 10, rect.Y + 5));
-    }
-
     private double DrawNoticeBanner(DrawingContext context, string message, double topY)
     {
         var ft = CreateText(message, 12.5, Brushes.White, FontWeight.Normal);
@@ -898,8 +854,46 @@ public class ZoomableNetworkMapControl : Control
         if (!ReferenceEquals(hoverNode, newHover))
         {
             hoverNode = newHover;
+            ToolTip.SetTip(this, BuildNodeTooltip(newHover));
             InvalidateVisual();
         }
+    }
+
+    protected override void OnPointerExited(PointerEventArgs e)
+    {
+        base.OnPointerExited(e);
+        if (hoverNode != null)
+        {
+            hoverNode = null;
+            ToolTip.SetTip(this, null);
+            InvalidateVisual();
+        }
+    }
+
+    public string? BuildNodeTooltip(Node? node)
+    {
+        if (node == null)
+        {
+            return null;
+        }
+
+        var net = node.Network;
+        if (net == null || node == net.LocalNode)
+        {
+            return $"{node.NickName} (You)";
+        }
+
+        var route = net.GetBestPath(node.NodeID);
+        if (route != null && route.NodeIds.Count >= 2)
+        {
+            var names = route.NodeIds
+                .Select(id => net.GetNode(id)?.NickName ?? ShortId(id))
+                .ToList();
+            var hopWord = route.HopCount == 1 ? "hop" : "hops";
+            return $"{node.NickName}\nBest path: {string.Join(" → ", names)} ({route.HopCount} {hopWord} • cost {route.TotalCost:0})";
+        }
+
+        return $"{node.NickName}\nNo route available";
     }
 
     protected override void OnPointerReleased(PointerReleasedEventArgs e)

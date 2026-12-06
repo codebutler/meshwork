@@ -57,19 +57,34 @@ namespace Meshwork.Backend.Core.Transport.WebRtc
 
         public override void Connect(TransportCallback callback)
         {
-            connectCallback = callback;
-            if (peer.IsOpen) {
-                transportState = TransportState.Connected;
+            bool alreadyOpen;
+            lock (disconnectLock) {
+                if (transportState == TransportState.Disconnected) {
+                    return;
+                }
+                connectCallback = callback;
+                alreadyOpen = peer.IsOpen || transportState == TransportState.Connected;
+                if (alreadyOpen) {
+                    transportState = TransportState.Connected;
+                } else {
+                    transportState = TransportState.Connecting;
+                }
+            }
+
+            if (alreadyOpen) {
                 RaiseConnected();
                 DispatchConnectCallback();
-            } else {
-                transportState = TransportState.Connecting;
             }
         }
 
         private void OnPeerDataChannelOpened()
         {
-            transportState = TransportState.Connected;
+            lock (disconnectLock) {
+                if (transportState == TransportState.Disconnected) {
+                    return;
+                }
+                transportState = TransportState.Connected;
+            }
             RaiseConnected();
             DispatchConnectCallback();
         }
