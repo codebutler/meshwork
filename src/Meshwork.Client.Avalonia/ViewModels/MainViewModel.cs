@@ -487,6 +487,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         MeshCore.FileTransferManager.NewFileTransfer += OnNewFileTransfer;
         MeshCore.FileTransferManager.FileTransferRemoved += OnFileTransferRemoved;
         MeshCore.LanDiscovery.NearbyNodeDiscovered += OnNearbyNodeDiscovered;
+        MeshCore.SignalingService.SignalingStatusChanged += OnSignalingStatusChanged;
 
         foreach (var net in MeshCore.Networks)
         {
@@ -1289,7 +1290,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
             InviteOrKeyInput = string.Empty;
             PeerNickNameInput = string.Empty;
-            StatusBanner = $"Trusted peer added: {trusted.Identifier} ({ShortenId(trusted.NodeId)}).";
+            StatusBanner = MeshCore.SignalingService.Relays.Length > 0
+                ? $"Trusted {trusted.Identifier} ({ShortenId(trusted.NodeId)}) — searching for peer automatically…"
+                : $"Trusted peer added: {trusted.Identifier} ({ShortenId(trusted.NodeId)}).";
         }
         catch (Exception ex)
         {
@@ -2036,6 +2039,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 ? new WebTorrentTrackerRelay(url)
                 : new NostrSignalingRelay(url);
             MeshCore.SignalingService.AddRelay(relay);
+            if (!Settings.SignalingRelays.Any(r => string.Equals(r, url, StringComparison.OrdinalIgnoreCase)))
+            {
+                Settings.SignalingRelays.Add(url);
+                Settings.SaveSettings();
+            }
             await MeshCore.SignalingService.StartAsync();
             if (SelectedNetwork != null)
             {
@@ -2050,6 +2058,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
     }
 
+    private void OnSignalingStatusChanged(string _)
+    {
+        RunOnUi(RebuildSignalingRelays);
+    }
+
     [RelayCommand]
     private void RemoveSelectedSignalingRelay()
     {
@@ -2062,6 +2075,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         try
         {
             MeshCore.SignalingService.RemoveRelay(target.RelayRef);
+            if (Settings.SignalingRelays.RemoveAll(r =>
+                string.Equals(r.TrimEnd('/'), target.RelayRef.Url.TrimEnd('/'), StringComparison.OrdinalIgnoreCase)) > 0)
+            {
+                Settings.SaveSettings();
+            }
             RebuildSignalingRelays();
             StatusBanner = $"Removed signaling relay: {target.Name}";
         }
@@ -2251,6 +2269,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         MeshCore.FileTransferManager.NewFileTransfer -= OnNewFileTransfer;
         MeshCore.FileTransferManager.FileTransferRemoved -= OnFileTransferRemoved;
         MeshCore.LanDiscovery.NearbyNodeDiscovered -= OnNearbyNodeDiscovered;
+        MeshCore.SignalingService.SignalingStatusChanged -= OnSignalingStatusChanged;
 
         foreach (var net in attachedNetworks.ToList())
         {

@@ -7,6 +7,12 @@ namespace Meshwork.Client.Avalonia.Services;
 
 public class AvaloniaSettings : SettingsBase
 {
+    public static readonly string[] DefaultSignalingRelays = {
+        "wss://relay.damus.io",
+        "wss://relay.primal.net",
+        "wss://relay.snort.social"
+    };
+
     private readonly object saveLock = new();
     private bool firstRun = true;
     private string dataPath = string.Empty;
@@ -71,6 +77,10 @@ public class AvaloniaSettings : SettingsBase
                     if (loaded.Networks.Count == 0) {
                         loaded.Networks.Add(new NetworkInfo { NetworkName = "Meshwork" });
                     }
+                    if (!loaded.AutoDiscoveryEnabled && loaded.SignalingRelays.Count == 0) {
+                        loaded.AutoDiscoveryEnabled = true;
+                        loaded.SignalingRelays.AddRange(DefaultSignalingRelays);
+                    }
                     return loaded;
                 }
             } catch (Exception ex) {
@@ -84,9 +94,11 @@ public class AvaloniaSettings : SettingsBase
             RealName = "Browser Peer",
             TcpListenPort = -1,
             FirstRun = true,
+            AutoDiscoveryEnabled = true,
             CustomSaveHandler = saveHandler
         };
         browserSettings.PrivateKey = CryptoIdentity.Generate().ExportPrivateKeyBase64();
+        browserSettings.SignalingRelays.AddRange(DefaultSignalingRelays);
         browserSettings.Networks.Add(new NetworkInfo { NetworkName = "Meshwork" });
         browserSettings.SaveSettings();
         return browserSettings;
@@ -95,15 +107,7 @@ public class AvaloniaSettings : SettingsBase
     public static AvaloniaSettings LoadOrDefault(string? dataDirectory = null)
     {
         if (System.OperatingSystem.IsBrowser()) {
-            var browserSettings = new AvaloniaSettings {
-                DataPath = string.Empty,
-                NickName = "BrowserPeer",
-                RealName = "Browser Peer",
-                TcpListenPort = -1
-            };
-            browserSettings.PrivateKey = CryptoIdentity.Generate().ExportPrivateKeyBase64();
-            browserSettings.Networks.Add(new NetworkInfo { NetworkName = "Meshwork" });
-            return browserSettings;
+            return LoadBrowserOrDefault(null, null);
         }
 
         var dir = string.IsNullOrWhiteSpace(dataDirectory)
@@ -125,6 +129,10 @@ public class AvaloniaSettings : SettingsBase
                     if (string.IsNullOrWhiteSpace(loaded.IncompleteDownloadDir)) {
                         loaded.IncompleteDownloadDir = Path.Combine(dir, "Incomplete");
                     }
+                    if (!loaded.AutoDiscoveryEnabled && loaded.SignalingRelays.Count == 0) {
+                        loaded.AutoDiscoveryEnabled = true;
+                        loaded.SignalingRelays.AddRange(DefaultSignalingRelays);
+                    }
                     return loaded;
                 }
             } catch (Exception ex) {
@@ -141,8 +149,10 @@ public class AvaloniaSettings : SettingsBase
             CompletedDownloadDir = Path.Combine(dir, "Downloads"),
             IncompleteDownloadDir = Path.Combine(dir, "Incomplete"),
             PrivateKey = CryptoIdentity.Generate().ExportPrivateKeyBase64(),
+            AutoDiscoveryEnabled = true,
             FirstRun = true
         };
+        created.SignalingRelays.AddRange(DefaultSignalingRelays);
         created.Networks.Add(new NetworkInfo { NetworkName = "Meshwork" });
         created.SaveSettings();
         return created;

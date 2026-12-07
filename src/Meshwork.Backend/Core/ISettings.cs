@@ -97,6 +97,14 @@ namespace Meshwork.Backend.Core
 			get;
 		}
 
+		List<string> SignalingRelays {
+			get;
+		}
+
+		bool AutoDiscoveryEnabled {
+			get;
+		}
+
 		bool DetectInternetIPOnStart {
 			get;
 		}

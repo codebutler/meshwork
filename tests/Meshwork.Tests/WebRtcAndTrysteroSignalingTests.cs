@@ -273,4 +273,46 @@ public class WebRtcAndTrysteroSignalingTests
         Assert.Equal(18444, current.Port);
         Assert.Equal(IPAddress.Parse("192.168.1.99"), current.Address);
     }
+
+    [Fact]
+    public async Task TrustingPeerKeyAutomaticallyDiscoversAndConnectsWithoutManualAction()
+    {
+        var hub = new InMemorySignalingHub();
+        using var alice = new TestNodeHarness("AutoAlice", networkName: "AutoDiscoveryNet",
+            webRtcAdapter: new SipSorceryWebRtcAdapter(IPAddress.Loopback));
+        using var bob = new TestNodeHarness("AutoBob", networkName: "AutoDiscoveryNet",
+            webRtcAdapter: new SipSorceryWebRtcAdapter(IPAddress.Loopback));
+
+        alice.Core.SignalingService.IceServers = Array.Empty<string>();
+        bob.Core.SignalingService.IceServers = Array.Empty<string>();
+        alice.Core.SignalingService.AddRelay(new InMemorySignalingRelay(hub, "AliceAutoRelay"));
+        bob.Core.SignalingService.AddRelay(new InMemorySignalingRelay(hub, "BobAutoRelay"));
+
+        // Start background discovery BEFORE either side trusts the other
+        alice.Core.SignalingService.StartBackgroundDiscovery(TimeSpan.FromSeconds(30));
+        bob.Core.SignalingService.StartBackgroundDiscovery(TimeSpan.FromSeconds(30));
+
+        await TestNodeHarness.WaitUntilAsync(() =>
+            alice.Core.SignalingService.Relays[0].IsConnected &&
+            bob.Core.SignalingService.Relays[0].IsConnected);
+
+        // Now simply add each other's public key — no manual Announce or Connect calls!
+        alice.Network.AddTrustedNode(new TrustedNodeInfo(new PublicKey("AutoBob", bob.Core.MyNodeID)));
+        await Task.Delay(150);
+        bob.Network.AddTrustedNode(new TrustedNodeInfo(new PublicKey("AutoAlice", alice.Core.MyNodeID)));
+
+        // Both peers should automatically discover each other (including higher-NodeID instant reply-announce)
+        // and establish an encrypted E2E Meshwork link.
+        await TestNodeHarness.WaitUntilAsync(() =>
+            alice.Network.Nodes.TryGetValue(bob.Core.MyNodeID, out var bobOnAlice) && bobOnAlice.FinishedKeyExchange &&
+            bob.Network.Nodes.TryGetValue(alice.Core.MyNodeID, out var aliceOnBob) && aliceOnBob.FinishedKeyExchange,
+            timeoutMs: 12000);
+
+        string? received = null;
+        bob.Network.PrivateMessage += (_, _, msg) => received = msg;
+        alice.Network.SendPrivateMessage(alice.Network.Nodes[bob.Core.MyNodeID], "Hello automatically discovered friend!");
+
+        await TestNodeHarness.WaitUntilAsync(() => received == "Hello automatically discovered friend!", timeoutMs: 8000);
+        Assert.Equal("Hello automatically discovered friend!", received);
+    }
 }

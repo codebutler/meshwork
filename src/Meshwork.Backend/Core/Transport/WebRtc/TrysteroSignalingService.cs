@@ -21,6 +21,7 @@ namespace Meshwork.Backend.Core.Transport.WebRtc
     public interface ISignalingRelay : IDisposable
     {
         string Name { get; }
+        string Url { get; }
         bool IsConnected { get; }
         Task ConnectAsync(CancellationToken ct = default);
         Task SubscribeTopicAsync(string blindTopicHex, CancellationToken ct = default);
@@ -79,6 +80,7 @@ namespace Meshwork.Backend.Core.Transport.WebRtc
         }
 
         public string Name { get; }
+        public string Url => Name;
         public bool IsConnected { get; private set; }
 
         public Task ConnectAsync(CancellationToken ct = default)
@@ -329,6 +331,7 @@ namespace Meshwork.Backend.Core.Transport.WebRtc
         }
 
         public string Name { get; }
+        public string Url => relayUri.ToString();
         public bool IsConnected => ws?.State == WebSocketState.Open;
 
         public static (string PubKeyHex, string IdHex, string SigHex, string EventMessageJson) BuildSignedNip01Event(
@@ -510,6 +513,7 @@ namespace Meshwork.Backend.Core.Transport.WebRtc
         }
 
         public string Name { get; }
+        public string Url => trackerUri.ToString();
         public bool IsConnected => ws?.State == WebSocketState.Open;
 
         public static string ToTrackerInfoHash20(string blindTopicHex)
@@ -654,9 +658,14 @@ namespace Meshwork.Backend.Core.Transport.WebRtc
         private readonly ConcurrentDictionary<string, string> activeSessionIds = new ConcurrentDictionary<string, string>();
         private readonly ConcurrentDictionary<string, WebRtcTransport> activeTransports = new ConcurrentDictionary<string, WebRtcTransport>();
         private readonly ConcurrentDictionary<string, List<SignalingEnvelope>> pendingIceCandidates = new ConcurrentDictionary<string, List<SignalingEnvelope>>();
+        private readonly ConcurrentDictionary<string, DateTime> lastReplyAnnounceUtc = new ConcurrentDictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
         private readonly MessageIdCollection seenEnvelopeIds = new MessageIdCollection();
         private readonly SemaphoreSlim signalLock = new SemaphoreSlim(1, 1);
         private readonly object relayLock = new object();
+        private CancellationTokenSource discoveryCts;
+        private Task discoveryTask;
+
+        public static readonly TimeSpan DefaultDiscoveryInterval = TimeSpan.FromSeconds(25);
 
         public IReadOnlyList<string> IceServers { get; set; } = DefaultIceServers;
 
@@ -789,7 +798,8 @@ namespace Meshwork.Backend.Core.Transport.WebRtc
                 topicToNetwork[topic] = network;
             }
 
-            foreach (var relay in Relays) {
+            var currentRelays = Relays;
+            var tasks = currentRelays.Select(async relay => {
                 try {
                     if (!relay.IsConnected) {
                         await relay.ConnectAsync(ct).ConfigureAwait(false);
@@ -801,6 +811,95 @@ namespace Meshwork.Backend.Core.Transport.WebRtc
                 } catch (Exception ex) {
                     LoggingService.LogWarning("Signaling relay {0} failed: {1}", relay.Name, ex.Message);
                     SignalingStatusChanged?.Invoke($"Relay {relay.Name} offline");
+                }
+            }).ToArray();
+
+            await Task.WhenAll(tasks).ConfigureAwait(false);
+        }
+
+        public void StartBackgroundDiscovery(TimeSpan? heartbeatInterval = null)
+        {
+            var interval = heartbeatInterval ?? DefaultDiscoveryInterval;
+            lock (relayLock) {
+                if (discoveryCts != null && !discoveryCts.IsCancellationRequested) {
+                    return;
+                }
+                discoveryCts = new CancellationTokenSource();
+                var ct = discoveryCts.Token;
+                discoveryTask = Task.Run(() => BackgroundDiscoveryLoopAsync(interval, ct));
+            }
+        }
+
+        public void StopBackgroundDiscovery()
+        {
+            CancellationTokenSource ctsToStop;
+            lock (relayLock) {
+                ctsToStop = discoveryCts;
+                discoveryCts = null;
+                discoveryTask = null;
+            }
+            if (ctsToStop != null) {
+                try { ctsToStop.Cancel(); } catch { }
+                try { ctsToStop.Dispose(); } catch { }
+            }
+        }
+
+        public void TriggerNetworkDiscovery(Network network)
+        {
+            if (network == null || Relays.Length == 0) {
+                return;
+            }
+
+            _ = Task.Run(async () => {
+                try {
+                    var topic = ComputeBlindTopic(network.NetworkID);
+                    topicToNetwork[topic] = network;
+                    if (!Relays.Any(r => r.IsConnected)) {
+                        await StartAsync().ConfigureAwait(false);
+                    }
+                    await RegisterNetworkAsync(network).ConfigureAwait(false);
+                } catch (Exception ex) {
+                    LoggingService.LogDebug("TriggerNetworkDiscovery error: {0}", ex.Message);
+                }
+            });
+        }
+
+        private async Task BackgroundDiscoveryLoopAsync(TimeSpan interval, CancellationToken ct)
+        {
+            var firstCycle = true;
+            while (!ct.IsCancellationRequested) {
+                try {
+                    if (Relays.Length > 0) {
+                        await StartAsync(ct).ConfigureAwait(false);
+
+                        foreach (var network in core.Networks) {
+                            if (ct.IsCancellationRequested) {
+                                break;
+                            }
+                            var topic = ComputeBlindTopic(network.NetworkID);
+                            topicToNetwork[topic] = network;
+
+                            var hasOfflineTrustedPeer = network.TrustedNodes.Values.Any(t =>
+                                t.AllowAutoConnect &&
+                                !network.LocalConnections.Any(c =>
+                                    string.Equals(c.NodeRemote?.NodeID, t.NodeId, StringComparison.OrdinalIgnoreCase)));
+
+                            if (firstCycle || hasOfflineTrustedPeer) {
+                                await AnnouncePresenceAsync(network, ct).ConfigureAwait(false);
+                            }
+                        }
+                        firstCycle = false;
+                    }
+                } catch (OperationCanceledException) {
+                    break;
+                } catch (Exception ex) {
+                    LoggingService.LogDebug("Background signaling discovery cycle error: {0}", ex.Message);
+                }
+
+                try {
+                    await Task.Delay(interval, ct).ConfigureAwait(false);
+                } catch (OperationCanceledException) {
+                    break;
                 }
             }
         }
@@ -1005,7 +1104,7 @@ namespace Meshwork.Backend.Core.Transport.WebRtc
                 !string.Equals(env.TargetNodeId, core.MyNodeID, StringComparison.OrdinalIgnoreCase)) {
                 return;
             }
-            if (!network.TryGetTrustedNode(env.SenderNodeId, out _)) {
+            if (!network.TryGetTrustedNode(env.SenderNodeId, out var trustedSender)) {
                 return;
             }
             if (core.WebRtcAdapter == null) {
@@ -1018,10 +1117,26 @@ namespace Meshwork.Backend.Core.Transport.WebRtc
             try {
                 switch (env.Kind) {
                     case "announce":
-                        // Deterministic tie-breaker so only one peer sends the WebRTC offer
-                        if (string.CompareOrdinal(core.MyNodeID, env.SenderNodeId) < 0 &&
-                            !network.LocalConnections.Any(c => c.NodeRemote?.NodeID == env.SenderNodeId)) {
+                        if (!trustedSender.AllowAutoConnect ||
+                            network.LocalConnections.Any(c => string.Equals(c.NodeRemote?.NodeID, env.SenderNodeId, StringComparison.OrdinalIgnoreCase))) {
+                            break;
+                        }
+                        // Deterministic tie-breaker so only the lower NodeID peer sends the WebRTC offer.
+                        // If we are the higher NodeID peer, immediately send a rate-limited reply announce
+                        // so the lower NodeID peer discovers us right away without waiting for a heartbeat.
+                        if (string.CompareOrdinal(core.MyNodeID, env.SenderNodeId) < 0) {
                             await InitiatePeerConnectionCoreAsync(network, env.SenderNodeId).ConfigureAwait(false);
+                        } else {
+                            var now = DateTime.UtcNow;
+                            var shouldReply = !lastReplyAnnounceUtc.TryGetValue(key, out var lastReply) ||
+                                              (now - lastReply) >= TimeSpan.FromSeconds(5);
+                            if (shouldReply) {
+                                lastReplyAnnounceUtc[key] = now;
+                                await PublishEnvelopeAsync(network, new SignalingEnvelope {
+                                    Kind = "announce",
+                                    TargetNodeId = env.SenderNodeId
+                                }).ConfigureAwait(false);
+                            }
                         }
                         break;
 
@@ -1132,6 +1247,7 @@ namespace Meshwork.Backend.Core.Transport.WebRtc
 
         public void Dispose()
         {
+            StopBackgroundDiscovery();
             foreach (var peer in activeNegotiations.Values) {
                 try { peer.Dispose(); } catch { }
             }

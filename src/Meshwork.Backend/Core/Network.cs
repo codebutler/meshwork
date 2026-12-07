@@ -340,6 +340,26 @@ namespace Meshwork.Backend.Core
 			if (existingNode != null && !existingNode.FinishedKeyExchange) {
 				existingNode.CreateNewSessionKey();
 			}
+
+			if (info.AllowAutoConnect &&
+			    !LocalConnections.Any(c => string.Equals(c.NodeRemote?.NodeID, info.NodeId, StringComparison.OrdinalIgnoreCase))) {
+				if (Core.SignalingService.Relays.Length > 0) {
+					Core.SignalingService.TriggerNetworkDiscovery(this);
+				}
+
+				if (!System.OperatingSystem.IsBrowser() && Core.LanDiscovery.IsRunning) {
+					var nearby = Core.LanDiscovery.DiscoveredPeers
+						.FirstOrDefault(p => string.Equals(p.NodeId, info.NodeId, StringComparison.OrdinalIgnoreCase));
+					if (nearby != null && nearby.Port > 0) {
+						try {
+							var transport = new TcpTransport(nearby.Address, nearby.Port, ConnectionType.NodeConnection);
+							ConnectTo(transport);
+						} catch (Exception ex) {
+							LoggingService.LogDebug("Immediate LAN auto-connect failed: {0}", ex.Message);
+						}
+					}
+				}
+			}
 		}
 
 		public bool RemoveTrustedNode(string nodeId)

@@ -108,8 +108,73 @@ namespace Meshwork.Backend.Core
 				shareWatcher.Start();
 			}
 
+			if (Settings.AutoDiscoveryEnabled) {
+				StartAutoDiscovery();
+			}
+
 			started = true;
 			Started?.Invoke(null, EventArgs.Empty);
+		}
+
+		private void StartAutoDiscovery()
+		{
+			if (Settings.SignalingRelays != null) {
+				foreach (var rawUrl in Settings.SignalingRelays) {
+					var url = rawUrl?.Trim();
+					if (string.IsNullOrEmpty(url)) {
+						continue;
+					}
+					if (SignalingService.Relays.Any(r => string.Equals(r.Url, url, StringComparison.OrdinalIgnoreCase))) {
+						continue;
+					}
+					try {
+						ISignalingRelay relay = url.Contains("tracker", StringComparison.OrdinalIgnoreCase)
+							? new WebTorrentTrackerRelay(url)
+							: new NostrSignalingRelay(url);
+						SignalingService.AddRelay(relay);
+					} catch (Exception ex) {
+						LoggingService.LogWarning("Invalid signaling relay URL '{0}': {1}", url, ex.Message);
+					}
+				}
+			}
+
+			if (SignalingService.Relays.Length > 0) {
+				SignalingService.StartBackgroundDiscovery();
+			}
+
+			if (!OperatingSystem.IsBrowser()) {
+				LanDiscovery.NearbyNodeDiscovered -= OnAutoDiscoveryLanPeer;
+				LanDiscovery.NearbyNodeDiscovered += OnAutoDiscoveryLanPeer;
+				try {
+					LanDiscovery.Start();
+				} catch (Exception ex) {
+					LoggingService.LogDebug("Auto-start LAN discovery skipped: {0}", ex.Message);
+				}
+			}
+		}
+
+		private void OnAutoDiscoveryLanPeer(NearbyNode peer)
+		{
+			if (peer == null || peer.Port <= 0 || string.Equals(peer.NodeId, MyNodeID, StringComparison.OrdinalIgnoreCase)) {
+				return;
+			}
+			// Deterministic lower-NodeID tie-breaker to avoid duplicate simultaneous LAN TCP dials
+			if (string.CompareOrdinal(MyNodeID, peer.NodeId) >= 0) {
+				return;
+			}
+
+			foreach (var network in Networks) {
+				if (network.TryGetTrustedNode(peer.NodeId, out var trusted) &&
+				    trusted.AllowAutoConnect &&
+				    !network.LocalConnections.Any(c => string.Equals(c.NodeRemote?.NodeID, peer.NodeId, StringComparison.OrdinalIgnoreCase))) {
+					try {
+						var transport = new TcpTransport(peer.Address, peer.Port, ConnectionType.NodeConnection);
+						network.ConnectTo(transport);
+					} catch (Exception ex) {
+						LoggingService.LogDebug("LAN auto-connect to {0} failed: {1}", peer.NickName, ex.Message);
+					}
+				}
+			}
 		}
 
 		public FileSystemProvider FileSystem { get; }
@@ -163,6 +228,7 @@ namespace Meshwork.Backend.Core
 			ShareBuilder.Stop();
 			ShareHasher.Stop();
 			shareWatcher.Stop();
+			LanDiscovery.NearbyNodeDiscovered -= OnAutoDiscoveryLanPeer;
 			LanDiscovery.Stop();
 			SignalingService.Dispose();
 
@@ -241,6 +307,9 @@ namespace Meshwork.Backend.Core
 
 			NetworkAdded?.Invoke(network);
 			network.Start();
+			if (started && Settings.AutoDiscoveryEnabled) {
+				SignalingService.TriggerNetworkDiscovery(network);
+			}
 			return network;
 		}
 

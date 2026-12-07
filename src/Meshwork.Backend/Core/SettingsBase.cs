@@ -68,6 +68,10 @@ namespace Meshwork.Backend.Core
 
 		public string StunServer { get; set; } = DefaultStunServer;
 
+		public List<string> SignalingRelays { get; set; } = new List<string>();
+
+		public bool AutoDiscoveryEnabled { get; set; }
+
 	    public DateTime LastShareScan { get; set; } = DateTime.MinValue;
 
 	    public FileSearchGroup SavedSearches { get; } = new FileSearchGroup();
