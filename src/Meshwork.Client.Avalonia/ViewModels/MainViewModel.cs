@@ -1018,6 +1018,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         SelectedConnectTrustedPeer = TrustedPeers.FirstOrDefault(t =>
             SelectedConnectTrustedPeer != null && string.Equals(t.NodeId, SelectedConnectTrustedPeer.NodeId, StringComparison.OrdinalIgnoreCase))
             ?? TrustedPeers.FirstOrDefault();
+        OnPropertyChanged(nameof(HasTrustedPeersInSelectedNetwork));
     }
 
     private void RebuildLanPeers()
@@ -1170,7 +1171,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     private void OpenConnectDialog()
     {
         CloseAllDialogs();
+        RebuildTrustedPeers();
         GenerateInvite();
+        ShowNewFriendConnectSection = TrustedPeers.Count == 0;
         IsConnectDialogOpen = true;
     }
 

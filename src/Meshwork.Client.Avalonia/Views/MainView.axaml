@@ -926,73 +926,84 @@
         <!-- Native-Style Modal Dialog Overlay -->
         <Grid IsVisible="{Binding IsAnyDialogOpen}" Background="#55000000">
 
-            <!-- Connect to a Friend Dialog -->
-            <Border IsVisible="{Binding IsConnectDialogOpen}" Classes="dialogSurface" Width="540" VerticalAlignment="Center" HorizontalAlignment="Center" Padding="16">
-                <StackPanel Spacing="10">
+            <!-- Connect to a Friend Dialog (Classic ConnectDialog layout) -->
+            <Border IsVisible="{Binding IsConnectDialogOpen}" Classes="dialogSurface" Width="500" VerticalAlignment="Center" HorizontalAlignment="Center" Padding="16">
+                <StackPanel Spacing="12">
                     <Grid ColumnDefinitions="Auto,*,Auto">
                         <Image Source="avares://Meshwork.Client.Avalonia/Assets/stock_icons/connect_24.png" Width="24" Height="24" Margin="0,0,10,0" />
-                        <TextBlock Grid.Column="1" Text="Connect to a Friend" FontSize="15" FontWeight="Bold" VerticalAlignment="Center" />
-                        <Button Grid.Column="2" Content="✕" Padding="6,2" Background="Transparent" BorderThickness="0" Command="{Binding CloseAllDialogsCommand}" />
+                        <TextBlock Grid.Column="1" Text="Connect to a friend" FontSize="15" FontWeight="Bold" VerticalAlignment="Center" />
+                        <Button Grid.Column="2" Padding="6,4" Background="Transparent" BorderThickness="0" Command="{Binding CloseAllDialogsCommand}">
+                            <Image Source="avares://Meshwork.Client.Avalonia/Assets/smallclose.png" Width="10" Height="10" />
+                        </Button>
                     </Grid>
 
-                    <StackPanel Orientation="Horizontal" Spacing="8" IsVisible="{Binding HasMultipleNetworks}">
-                        <TextBlock Text="Network:" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" />
-                        <ComboBox ItemsSource="{Binding Networks}" SelectedItem="{Binding SelectedNetwork, Mode=TwoWay}" MinWidth="190">
+                    <TextBlock Text="Select which friend you would like to connect to, or click below to connect to a new friend."
+                               TextWrapping="Wrap" FontSize="12" Foreground="#333333" />
+
+                    <Grid ColumnDefinitions="92,*" RowDefinitions="Auto,Auto,Auto">
+                        <TextBlock Grid.Row="0" Grid.Column="0" Text="Network:" VerticalAlignment="Center" Margin="0,0,8,8" />
+                        <ComboBox Grid.Row="0" Grid.Column="1" ItemsSource="{Binding Networks}" SelectedItem="{Binding SelectedNetwork, Mode=TwoWay}" HorizontalAlignment="Stretch" Margin="0,0,0,8">
                             <ComboBox.ItemTemplate>
                                 <DataTemplate x:DataType="core:Network">
                                     <TextBlock Text="{Binding NetworkName}" />
                                 </DataTemplate>
                             </ComboBox.ItemTemplate>
                         </ComboBox>
-                    </StackPanel>
 
-                    <StackPanel Spacing="5">
-                        <TextBlock Text="Your Invite Link (share this with a friend):" FontWeight="SemiBold" FontSize="12" />
-                        <Grid ColumnDefinitions="*,Auto">
-                            <TextBox Grid.Column="0" Text="{Binding MyInviteUri}" IsReadOnly="True" FontFamily="monospace" FontSize="11" Margin="0,0,6,0" />
-                            <Button Grid.Column="1" Content="Copy" Padding="10,4" Click="OnCopyInviteClick" />
+                        <TextBlock Grid.Row="1" Grid.Column="0" Text="Connect To:" VerticalAlignment="Center" Margin="0,0,8,8" />
+                        <ComboBox Grid.Row="1" Grid.Column="1"
+                                  ItemsSource="{Binding TrustedPeers}"
+                                  SelectedItem="{Binding SelectedConnectTrustedPeer, Mode=TwoWay}"
+                                  PlaceholderText="Select a trusted friend…"
+                                  HorizontalAlignment="Stretch"
+                                  Margin="0,0,0,8">
+                            <ComboBox.ItemTemplate>
+                                <DataTemplate x:DataType="vm:TrustedPeerItemViewModel">
+                                    <TextBlock Text="{Binding Identifier}" />
+                                </DataTemplate>
+                            </ComboBox.ItemTemplate>
+                        </ComboBox>
+
+                        <TextBlock Grid.Row="2" Grid.Column="0" Text="IP Address:" VerticalAlignment="Center" Margin="0,0,8,0" IsVisible="{Binding IsDesktopPlatform}" />
+                        <Grid Grid.Row="2" Grid.Column="1" ColumnDefinitions="*,72,Auto,Auto" IsVisible="{Binding IsDesktopPlatform}">
+                            <TextBox Grid.Column="0" PlaceholderText="Optional IP (e.g. 127.0.0.1)" Text="{Binding ConnectAddressInput}" Margin="0,0,6,0" />
+                            <NumericUpDown Grid.Column="1" Value="{Binding ConnectPortInput}" Minimum="1" Maximum="65535" FormatString="0" ShowButtonSpinner="False" Margin="0,0,6,0" />
+                            <Button Grid.Column="2" Content="Connect IP" Padding="8,4" Margin="0,0,4,0" Command="{Binding ConnectTcpCommand}" />
+                            <Button Grid.Column="3" Content="Scan LAN" Padding="8,4" Command="{Binding StartLanDiscoveryCommand}" />
                         </Grid>
-                    </StackPanel>
+                    </Grid>
 
-                    <Border Height="1" Background="#D4D4D4" />
+                    <!-- Classic blue underlined link: Connect to a new Friend... -->
+                    <Button Background="Transparent" BorderThickness="0" Padding="0" HorizontalAlignment="Left" Cursor="Hand"
+                            Command="{Binding ToggleNewFriendConnectSectionCommand}">
+                        <TextBlock Text="Connect to a new Friend…" Foreground="#1A5FB4" TextDecorations="Underline" FontSize="12.5" />
+                    </Button>
 
-                    <StackPanel Spacing="6">
-                        <TextBlock Text="Add &amp; Connect by Friend's Invite Link or Ed25519 Key:" FontWeight="SemiBold" FontSize="12" />
-                        <TextBox PlaceholderText="Paste meshwork://invite/... or 64-hex NodeID" Text="{Binding InviteOrKeyInput}" />
-                        <Grid ColumnDefinitions="*,Auto">
-                            <TextBox Grid.Column="0" PlaceholderText="Optional nickname" Text="{Binding PeerNickNameInput}" Margin="0,0,6,0" />
-                            <Button Grid.Column="1" Content="Add &amp; Connect" Padding="12,5" Command="{Binding ImportInviteCommand}" />
-                        </Grid>
-                    </StackPanel>
+                    <!-- Expandable New Friend / Invite URI Panel -->
+                    <Border IsVisible="{Binding ShowNewFriendConnectSection}" Background="#FFFFFF" BorderBrush="#BDBDBD" BorderThickness="1" CornerRadius="4" Padding="10">
+                        <StackPanel Spacing="8">
+                            <TextBlock Text="Your Invite Link (share with a friend):" FontWeight="SemiBold" FontSize="11.5" />
+                            <Grid ColumnDefinitions="*,Auto">
+                                <TextBox Grid.Column="0" Text="{Binding MyInviteUri}" IsReadOnly="True" FontFamily="monospace" FontSize="11" Margin="0,0,6,0" />
+                                <Button Grid.Column="1" Content="Copy" Padding="10,4" Click="OnCopyInviteClick" />
+                            </Grid>
 
-                    <Border Height="1" Background="#D4D4D4" />
+                            <Border Height="1" Background="#E0E0E0" />
 
-                    <StackPanel Spacing="6">
-                        <TextBlock Text="Reconnect to an Existing Trusted Friend:" FontWeight="SemiBold" FontSize="12" />
-                        <Grid ColumnDefinitions="*,Auto">
-                            <ComboBox Grid.Column="0" ItemsSource="{Binding TrustedPeers}" SelectedItem="{Binding SelectedConnectTrustedPeer, Mode=TwoWay}" HorizontalAlignment="Stretch" Margin="0,0,6,0">
-                                <ComboBox.ItemTemplate>
-                                    <DataTemplate x:DataType="vm:TrustedPeerItemViewModel">
-                                        <TextBlock Text="{Binding Identifier}" />
-                                    </DataTemplate>
-                                </ComboBox.ItemTemplate>
-                            </ComboBox>
-                            <Button Grid.Column="1" Content="Connect" Padding="12,4" Command="{Binding ConnectSelectedTrustedFriendCommand}" />
-                        </Grid>
-                    </StackPanel>
+                            <TextBlock Text="Paste Friend's Invite Link or Ed25519 NodeID:" FontWeight="SemiBold" FontSize="11.5" />
+                            <TextBox PlaceholderText="meshwork://invite/... or 64-hex NodeID" Text="{Binding InviteOrKeyInput}" />
+                            <Grid ColumnDefinitions="*,Auto">
+                                <TextBox Grid.Column="0" PlaceholderText="Optional nickname" Text="{Binding PeerNickNameInput}" Margin="0,0,6,0" />
+                                <Button Grid.Column="1" Content="Add &amp; Connect" Padding="12,4" Command="{Binding ImportInviteCommand}" />
+                            </Grid>
+                        </StackPanel>
+                    </Border>
 
-                    <StackPanel Spacing="6" IsVisible="{Binding IsDesktopPlatform}">
-                        <TextBlock Text="Direct TCP Address (optional):" FontWeight="SemiBold" FontSize="12" />
-                        <Grid ColumnDefinitions="*,110,Auto,Auto">
-                            <TextBox Grid.Column="0" PlaceholderText="IP address (e.g. 127.0.0.1)" Text="{Binding ConnectAddressInput}" Margin="0,0,6,0" />
-                            <NumericUpDown Grid.Column="1" Value="{Binding ConnectPortInput}" Minimum="1" Maximum="65535" FormatString="0" Margin="0,0,6,0" />
-                            <Button Grid.Column="2" Content="Connect IP" Padding="10,4" Margin="0,0,6,0" Command="{Binding ConnectTcpCommand}" />
-                            <Button Grid.Column="3" Content="Scan LAN" Padding="10,4" Command="{Binding StartLanDiscoveryCommand}" />
-                        </Grid>
-                    </StackPanel>
-
-                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                        <Button Content="Close" Padding="14,5" Command="{Binding CloseAllDialogsCommand}" />
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+                        <Button Content="Cancel" Padding="14,5" Command="{Binding CloseAllDialogsCommand}" />
+                        <Button Content="Connect" Padding="14,5"
+                                IsEnabled="{Binding HasTrustedPeersInSelectedNetwork}"
+                                Command="{Binding ConnectSelectedTrustedFriendCommand}" />
                     </StackPanel>
                 </StackPanel>
             </Border>
@@ -1003,7 +1014,9 @@
                     <Grid ColumnDefinitions="Auto,*,Auto">
                         <Image Source="avares://Meshwork.Client.Avalonia/Assets/stock_icons/mail-message-new_24.png" Width="24" Height="24" Margin="0,0,10,0" />
                         <TextBlock Grid.Column="1" Text="{Binding MemoDialogTitle}" FontSize="15" FontWeight="Bold" VerticalAlignment="Center" />
-                        <Button Grid.Column="2" Content="✕" Padding="6,2" Background="Transparent" BorderThickness="0" Command="{Binding CloseAllDialogsCommand}" />
+                        <Button Grid.Column="2" Padding="6,4" Background="Transparent" BorderThickness="0" Command="{Binding CloseAllDialogsCommand}">
+                            <Image Source="avares://Meshwork.Client.Avalonia/Assets/smallclose.png" Width="10" Height="10" />
+                        </Button>
                     </Grid>
                     <TextBox PlaceholderText="Subject" Text="{Binding NewMemoSubject}" />
                     <TextBox PlaceholderText="Write memo text (signed automatically with your Ed25519 key)…" Text="{Binding NewMemoText}" AcceptsReturn="True" TextWrapping="Wrap" Height="150" VerticalContentAlignment="Top" />
@@ -1020,7 +1033,9 @@
                     <Grid ColumnDefinitions="Auto,*,Auto">
                         <Image Source="avares://Meshwork.Client.Avalonia/Assets/stock_icons/internet-group-chat_24.png" Width="24" Height="24" Margin="0,0,10,0" />
                         <TextBlock Grid.Column="1" Text="Join Chatroom" FontSize="15" FontWeight="Bold" VerticalAlignment="Center" />
-                        <Button Grid.Column="2" Content="✕" Padding="6,2" Background="Transparent" BorderThickness="0" Command="{Binding CloseAllDialogsCommand}" />
+                        <Button Grid.Column="2" Padding="6,4" Background="Transparent" BorderThickness="0" Command="{Binding CloseAllDialogsCommand}">
+                            <Image Source="avares://Meshwork.Client.Avalonia/Assets/smallclose.png" Width="10" Height="10" />
+                        </Button>
                     </Grid>
                     <StackPanel Orientation="Horizontal" Spacing="8" IsVisible="{Binding HasMultipleNetworks}">
                         <TextBlock Text="Network:" FontSize="12" VerticalAlignment="Center" />
@@ -1047,7 +1062,9 @@
                     <Grid ColumnDefinitions="Auto,*,Auto">
                         <Image Source="avares://Meshwork.Client.Avalonia/Assets/stock_icons/internet-group-chat_24.png" Width="24" Height="24" Margin="0,0,10,0" />
                         <TextBlock Grid.Column="1" Text="Invite Friend to Chatroom" FontSize="15" FontWeight="Bold" VerticalAlignment="Center" />
-                        <Button Grid.Column="2" Content="✕" Padding="6,2" Background="Transparent" BorderThickness="0" Command="{Binding CloseAllDialogsCommand}" />
+                        <Button Grid.Column="2" Padding="6,4" Background="Transparent" BorderThickness="0" Command="{Binding CloseAllDialogsCommand}">
+                            <Image Source="avares://Meshwork.Client.Avalonia/Assets/smallclose.png" Width="10" Height="10" />
+                        </Button>
                     </Grid>
                     <TextBlock Text="Choose an online friend to invite:" FontSize="12" />
                     <ComboBox ItemsSource="{Binding InvitablePeers}" SelectedItem="{Binding InviteChatTargetPeer, Mode=TwoWay}" HorizontalAlignment="Stretch">
@@ -1071,7 +1088,9 @@
                     <Grid ColumnDefinitions="Auto,*,Auto">
                         <Image Source="avares://Meshwork.Client.Avalonia/Assets/stock_icons/internet-group-chat_24.png" Width="24" Height="24" Margin="0,0,10,0" />
                         <TextBlock Grid.Column="1" Text="Chatroom Invitation" FontSize="15" FontWeight="Bold" VerticalAlignment="Center" />
-                        <Button Grid.Column="2" Content="✕" Padding="6,2" Background="Transparent" BorderThickness="0" Command="{Binding DeclineChatInviteCommand}" />
+                        <Button Grid.Column="2" Padding="6,4" Background="Transparent" BorderThickness="0" Command="{Binding DeclineChatInviteCommand}">
+                            <Image Source="avares://Meshwork.Client.Avalonia/Assets/smallclose.png" Width="10" Height="10" />
+                        </Button>
                     </Grid>
                     <TextBlock TextWrapping="Wrap" FontSize="13">
                         <Run Text="{Binding ActiveChatInvite.InviterNick, FallbackValue=''}" FontWeight="Bold" />
@@ -1100,7 +1119,9 @@
                     <Grid ColumnDefinitions="Auto,*,Auto">
                         <Image Source="avares://Meshwork.Client.Avalonia/Assets/stock_icons/connect_24.png" Width="24" Height="24" Margin="0,0,10,0" />
                         <TextBlock Grid.Column="1" Text="Incoming Public Key" FontSize="15" FontWeight="Bold" VerticalAlignment="Center" />
-                        <Button Grid.Column="2" Content="✕" Padding="6,2" Background="Transparent" BorderThickness="0" Command="{Binding DeclineIncomingKeyCommand}" />
+                        <Button Grid.Column="2" Padding="6,4" Background="Transparent" BorderThickness="0" Command="{Binding DeclineIncomingKeyCommand}">
+                            <Image Source="avares://Meshwork.Client.Avalonia/Assets/smallclose.png" Width="10" Height="10" />
+                        </Button>
                     </Grid>
                     <TextBlock TextWrapping="Wrap" FontSize="12.5">
                         <Run Text="Peer " />
@@ -1129,7 +1150,9 @@
                             <TextBlock Text="{Binding InspectedUser.NickName, FallbackValue=''}" FontSize="16" FontWeight="Bold" />
                             <TextBlock Text="{Binding InspectedUser.StatusText, FallbackValue=''}" Classes="muted" />
                         </StackPanel>
-                        <Button Grid.Column="2" Content="✕" Padding="6,2" Background="Transparent" BorderThickness="0" VerticalAlignment="Top" Command="{Binding CloseAllDialogsCommand}" />
+                        <Button Grid.Column="2" Padding="6,4" Background="Transparent" BorderThickness="0" VerticalAlignment="Top" Command="{Binding CloseAllDialogsCommand}">
+                            <Image Source="avares://Meshwork.Client.Avalonia/Assets/smallclose.png" Width="10" Height="10" />
+                        </Button>
                     </Grid>
 
                     <Grid ColumnDefinitions="130,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto">
@@ -1173,7 +1196,9 @@
                     <Grid ColumnDefinitions="Auto,*,Auto">
                         <Image Source="avares://Meshwork.Client.Avalonia/Assets/stock_icons/text-x-generic_16.png" Width="20" Height="20" Margin="0,0,10,0" />
                         <TextBlock Grid.Column="1" Text="File Properties" FontSize="15" FontWeight="Bold" VerticalAlignment="Center" />
-                        <Button Grid.Column="2" Content="✕" Padding="6,2" Background="Transparent" BorderThickness="0" Command="{Binding CloseAllDialogsCommand}" />
+                        <Button Grid.Column="2" Padding="6,4" Background="Transparent" BorderThickness="0" Command="{Binding CloseAllDialogsCommand}">
+                            <Image Source="avares://Meshwork.Client.Avalonia/Assets/smallclose.png" Width="10" Height="10" />
+                        </Button>
                     </Grid>
 
                     <Grid ColumnDefinitions="120,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto">
@@ -1220,7 +1245,9 @@
                     <Grid ColumnDefinitions="Auto,*,Auto">
                         <Image Source="avares://Meshwork.Client.Avalonia/Assets/stock_icons/go-down_16.png" Width="20" Height="20" Margin="0,0,10,0" />
                         <TextBlock Grid.Column="1" Text="Transfer Details" FontSize="15" FontWeight="Bold" VerticalAlignment="Center" />
-                        <Button Grid.Column="2" Content="✕" Padding="6,2" Background="Transparent" BorderThickness="0" Command="{Binding CloseAllDialogsCommand}" />
+                        <Button Grid.Column="2" Padding="6,4" Background="Transparent" BorderThickness="0" Command="{Binding CloseAllDialogsCommand}">
+                            <Image Source="avares://Meshwork.Client.Avalonia/Assets/smallclose.png" Width="10" Height="10" />
+                        </Button>
                     </Grid>
 
                     <Grid ColumnDefinitions="115,*" RowDefinitions="Auto,Auto,Auto,Auto">
@@ -1265,7 +1292,9 @@
                     <Grid ColumnDefinitions="Auto,*,Auto">
                         <Image Source="avares://Meshwork.Client.Avalonia/Assets/stock_icons/folder_24.png" Width="22" Height="22" Margin="0,0,10,0" />
                         <TextBlock Grid.Column="1" Text="Share Indexing &amp; Hashing Status" FontSize="15" FontWeight="Bold" VerticalAlignment="Center" />
-                        <Button Grid.Column="2" Content="✕" Padding="6,2" Background="Transparent" BorderThickness="0" Command="{Binding CloseAllDialogsCommand}" />
+                        <Button Grid.Column="2" Padding="6,4" Background="Transparent" BorderThickness="0" Command="{Binding CloseAllDialogsCommand}">
+                            <Image Source="avares://Meshwork.Client.Avalonia/Assets/smallclose.png" Width="10" Height="10" />
+                        </Button>
                     </Grid>
                     <TextBlock Text="{Binding IndexingStatusText}" FontSize="13" FontWeight="SemiBold" />
                     <ProgressBar IsIndeterminate="{Binding IsIndexingOrHashing}" Value="100" Height="14" />
@@ -1283,7 +1312,9 @@
                 <StackPanel Spacing="10">
                     <Grid ColumnDefinitions="*,Auto">
                         <TextBlock Text="Startup Warnings" FontSize="15" FontWeight="Bold" VerticalAlignment="Center" />
-                        <Button Grid.Column="1" Content="✕" Padding="6,2" Background="Transparent" BorderThickness="0" Command="{Binding CloseAllDialogsCommand}" />
+                        <Button Grid.Column="1" Padding="6,4" Background="Transparent" BorderThickness="0" Command="{Binding CloseAllDialogsCommand}">
+                            <Image Source="avares://Meshwork.Client.Avalonia/Assets/smallclose.png" Width="10" Height="10" />
+                        </Button>
                     </Grid>
                     <TextBlock Text="One or more network listeners could not start. Check your TCP listen port in Preferences or firewall settings:" TextWrapping="Wrap" FontSize="12" />
                     <DataGrid x:CompileBindings="False" ItemsSource="{Binding StartupProblems}" Height="150" AutoGenerateColumns="False" IsReadOnly="True">
@@ -1305,10 +1336,12 @@
                     <Grid ColumnDefinitions="Auto,*,Auto">
                         <Image Source="avares://Meshwork.Client.Avalonia/Assets/stock_icons/gtk-preferences_24.png" Width="24" Height="24" Margin="0,0,10,0" />
                         <TextBlock Grid.Column="1" Text="Meshwork Preferences" FontSize="15" FontWeight="Bold" VerticalAlignment="Center" />
-                        <Button Grid.Column="2" Content="✕" Padding="6,2" Background="Transparent" BorderThickness="0" Command="{Binding CloseAllDialogsCommand}" />
+                        <Button Grid.Column="2" Padding="6,4" Background="Transparent" BorderThickness="0" Command="{Binding CloseAllDialogsCommand}">
+                            <Image Source="avares://Meshwork.Client.Avalonia/Assets/smallclose.png" Width="10" Height="10" />
+                        </Button>
                     </Grid>
 
-                    <TabControl Padding="8">
+                    <TabControl>
                         <TabItem Header="General">
                             <StackPanel Spacing="10" Margin="0,6,0,0">
                                 <StackPanel Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
@@ -1525,7 +1558,9 @@
                 <StackPanel Spacing="10">
                     <Grid ColumnDefinitions="*,Auto">
                         <TextBlock Text="{Binding SelectedTrustedPeer.Identifier, StringFormat='Edit Friend: {0}', FallbackValue='Edit Friend'}" FontSize="15" FontWeight="Bold" VerticalAlignment="Center" />
-                        <Button Grid.Column="1" Content="✕" Padding="6,2" Background="Transparent" BorderThickness="0" Command="{Binding CloseEditFriendDialogCommand}" />
+                        <Button Grid.Column="1" Padding="6,4" Background="Transparent" BorderThickness="0" Command="{Binding CloseEditFriendDialogCommand}">
+                            <Image Source="avares://Meshwork.Client.Avalonia/Assets/smallclose.png" Width="10" Height="10" />
+                        </Button>
                     </Grid>
                     <TextBox Text="{Binding SelectedTrustedPeer.NodeId, FallbackValue=''}" IsReadOnly="True" FontFamily="monospace" FontSize="11" />
 

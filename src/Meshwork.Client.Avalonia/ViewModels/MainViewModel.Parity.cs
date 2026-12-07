@@ -104,6 +104,11 @@ public sealed partial class MainViewModel
     [ObservableProperty]
     private TrustedPeerItemViewModel? selectedConnectTrustedPeer;
 
+    [ObservableProperty]
+    private bool showNewFriendConnectSection = true;
+
+    public bool HasTrustedPeersInSelectedNetwork => TrustedPeers.Count > 0;
+
     // Chatroom Invite dialog state
     [ObservableProperty]
     private PeerSummaryItem? inviteChatTargetPeer;
@@ -334,6 +339,12 @@ public sealed partial class MainViewModel
         {
             SelectedTrustedArmoredKey = value.NodeId;
         }
+    }
+
+    [RelayCommand]
+    private void ToggleNewFriendConnectSection()
+    {
+        ShowNewFriendConnectSection = !ShowNewFriendConnectSection;
     }
 
     [RelayCommand]

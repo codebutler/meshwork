@@ -76,19 +76,91 @@
             <Setter Property="FontSize" Value="12.5" />
         </Style>
 
-        <!-- Compact classic desktop TabControl / TabItem (overrides Fluent 24pt headers) -->
+        <!-- Authentic classic GTK/Desktop bordered TabControl & TabItem (real tabs, not flat Fluent underlines) -->
         <Style Selector="TabControl">
             <Setter Property="Padding" Value="0" />
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <DockPanel LastChildFill="True">
+                        <ItemsPresenter Name="PART_ItemsPresenter"
+                                        DockPanel.Dock="Top"
+                                        ItemsPanel="{TemplateBinding ItemsPanel}"
+                                        ZIndex="2" />
+                        <Border Background="#FFFFFF"
+                                BorderBrush="#A8A8A8"
+                                BorderThickness="1"
+                                CornerRadius="0,4,4,4"
+                                Padding="12"
+                                Margin="0,-1,0,0"
+                                ZIndex="1">
+                            <ContentPresenter Name="PART_SelectedContentHost"
+                                              HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                              VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}"
+                                              Content="{TemplateBinding SelectedContent}"
+                                              ContentTemplate="{TemplateBinding SelectedContentTemplate}" />
+                        </Border>
+                    </DockPanel>
+                </ControlTemplate>
+            </Setter>
+            <Setter Property="ItemsPanel">
+                <ItemsPanelTemplate>
+                    <WrapPanel Orientation="Horizontal" />
+                </ItemsPanelTemplate>
+            </Setter>
         </Style>
+
         <Style Selector="TabItem">
             <Setter Property="FontSize" Value="12.5" />
-            <Setter Property="MinHeight" Value="30" />
+            <Setter Property="Foreground" Value="#333333" />
+            <Setter Property="MinHeight" Value="28" />
             <Setter Property="Padding" Value="12,5" />
-            <Setter Property="Margin" Value="0,0,2,0" />
-            <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Setter Property="Margin" Value="0,3,2,0" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Border Name="PART_TabBorder"
+                            BorderBrush="#B0B0B0"
+                            BorderThickness="1,1,1,0"
+                            CornerRadius="4,4,0,0"
+                            Padding="{TemplateBinding Padding}">
+                        <Border.Background>
+                            <LinearGradientBrush StartPoint="0%,0%" EndPoint="0%,100%">
+                                <GradientStop Color="#EAEAEA" Offset="0" />
+                                <GradientStop Color="#D8D8D8" Offset="1" />
+                            </LinearGradientBrush>
+                        </Border.Background>
+                        <ContentPresenter Name="PART_ContentPresenter"
+                                          HorizontalAlignment="Center"
+                                          VerticalAlignment="Center"
+                                          Content="{TemplateBinding Header}"
+                                          ContentTemplate="{TemplateBinding HeaderTemplate}" />
+                    </Border>
+                </ControlTemplate>
+            </Setter>
         </Style>
+
+        <Style Selector="TabItem:pointerover /template/ Border#PART_TabBorder">
+            <Setter Property="Background">
+                <LinearGradientBrush StartPoint="0%,0%" EndPoint="0%,100%">
+                    <GradientStop Color="#F5F5F5" Offset="0" />
+                    <GradientStop Color="#E4E4E4" Offset="1" />
+                </LinearGradientBrush>
+            </Setter>
+            <Setter Property="BorderBrush" Value="#969696" />
+        </Style>
+
         <Style Selector="TabItem:selected">
             <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Foreground" Value="#111111" />
+            <Setter Property="Margin" Value="0,0,2,-1" />
+            <Setter Property="ZIndex" Value="3" />
+        </Style>
+
+        <Style Selector="TabItem:selected /template/ Border#PART_TabBorder">
+            <Setter Property="Background" Value="#FFFFFF" />
+            <Setter Property="BorderBrush" Value="#A8A8A8" />
+            <Setter Property="BorderThickness" Value="1,1,1,0" />
+            <Setter Property="Padding" Value="12,6,12,7" />
         </Style>
 
         <Style Selector="TextBlock.muted">
