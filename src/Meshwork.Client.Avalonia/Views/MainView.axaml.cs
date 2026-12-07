@@ -247,6 +247,14 @@ public partial class MainView : UserControl
         }
     }
 
+    private void OnTrustedFriendsDoubleTapped(object? sender, TappedEventArgs e)
+    {
+        if (DataContext is MainViewModel vm && vm.SelectedTrustedPeer != null)
+        {
+            vm.OpenEditFriendDialogCommand.Execute(null);
+        }
+    }
+
     private void OnUsersListDoubleTapped(object? sender, TappedEventArgs e)
     {
         if (DataContext is MainViewModel vm)

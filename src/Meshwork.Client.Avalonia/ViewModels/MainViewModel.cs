@@ -433,12 +433,14 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             SelectedTrustedAllowAutoConnect = false;
             SelectedTrustedAllowSharedFiles = false;
             SelectedTrustedAllowNetworkInfo = false;
+            SyncEditFriendFields(null);
             return;
         }
 
         SelectedTrustedAllowAutoConnect = value.TrustedRef.AllowAutoConnect;
         SelectedTrustedAllowSharedFiles = value.TrustedRef.AllowSharedFiles;
         SelectedTrustedAllowNetworkInfo = value.TrustedRef.AllowNetworkInfo;
+        SyncEditFriendFields(value);
     }
 
     partial void OnSelectedPeerChanged(PeerSummaryItem? value)
@@ -1013,6 +1015,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         {
             SelectedTrustedPeer = TrustedPeers.FirstOrDefault(t => string.Equals(t.NodeId, previousId, StringComparison.OrdinalIgnoreCase));
         }
+        SelectedConnectTrustedPeer = TrustedPeers.FirstOrDefault(t =>
+            SelectedConnectTrustedPeer != null && string.Equals(t.NodeId, SelectedConnectTrustedPeer.NodeId, StringComparison.OrdinalIgnoreCase))
+            ?? TrustedPeers.FirstOrDefault();
     }
 
     private void RebuildLanPeers()
@@ -1346,6 +1351,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 pub.Nickname = PeerNickNameInput.Trim();
             }
 
+            if (string.Equals(pub.Fingerprint, MeshCore.MyNodeID, StringComparison.OrdinalIgnoreCase))
+            {
+                StatusBanner = "That is your own key! To test two browsers on one device, use a separate browser or Private/Incognito window so each gets its own identity.";
+                return;
+            }
+
             var targetNet = ResolveOrJoinInviteNetwork(pub.NetworkName, out var joinedNew);
             if (!ReferenceEquals(SelectedNetwork, targetNet))
             {
@@ -1512,11 +1523,14 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
         try
         {
+            target.TrustedRef.AllowProfile = SelectedTrustedAllowProfile;
+            target.TrustedRef.AllowConnect = SelectedTrustedAllowConnect;
             target.TrustedRef.AllowAutoConnect = SelectedTrustedAllowAutoConnect;
             target.TrustedRef.AllowSharedFiles = SelectedTrustedAllowSharedFiles;
             target.TrustedRef.AllowNetworkInfo = SelectedTrustedAllowNetworkInfo;
             Settings.SyncNetworkInfoAndSave(MeshCore);
             RebuildTrustedPeers();
+            IsEditFriendDialogOpen = false;
             StatusBanner = $"Updated permissions for {target.Identifier}.";
         }
         catch (Exception ex)

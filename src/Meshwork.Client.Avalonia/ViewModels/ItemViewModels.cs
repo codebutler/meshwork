@@ -310,7 +310,17 @@ public sealed record PacketLogEntry(
 public sealed record AppLogEntry(
     string TimestampText,
     string Level,
-    string Message);
+    string Message)
+{
+    public string LevelColor => Level switch
+    {
+        "Error" or "Fatal" => "#8B0000",
+        "Warn" or "Warning" => "#B85C00",
+        "Info" => "#006400",
+        "Debug" => "#1B4F9C",
+        _ => "#333333"
+    };
+}
 
 public sealed record PendingChatInviteViewModel(
     Network NetworkRef,

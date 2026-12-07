@@ -376,4 +376,60 @@ public class FeatureParityTests
         Assert.False(string.IsNullOrWhiteSpace(transfer.CompletedFilePath));
         Assert.Equal(payload, await File.ReadAllBytesAsync(transfer.CompletedFilePath));
     }
+
+    [AvaloniaFact]
+    public async Task OneWayFriendAddTriggersAcceptKeyDialogAndAutoConnectsOverWebRtc()
+    {
+        var hub = new Meshwork.Backend.Core.Transport.WebRtc.InMemorySignalingHub();
+        using var alice = new TestNodeHarness("OneWayAlice", networkName: "OneWayNet",
+            webRtcAdapter: new Meshwork.Backend.Core.Transport.WebRtc.SipSorceryWebRtcAdapter(System.Net.IPAddress.Loopback));
+        using var bob = new TestNodeHarness("OneWayBob", networkName: "OneWayNet",
+            webRtcAdapter: new Meshwork.Backend.Core.Transport.WebRtc.SipSorceryWebRtcAdapter(System.Net.IPAddress.Loopback));
+
+        alice.Core.SignalingService.IceServers = Array.Empty<string>();
+        bob.Core.SignalingService.IceServers = Array.Empty<string>();
+        alice.Core.SignalingService.AddRelay(new Meshwork.Backend.Core.Transport.WebRtc.InMemorySignalingRelay(hub, "AliceOneWay"));
+        bob.Core.SignalingService.AddRelay(new Meshwork.Backend.Core.Transport.WebRtc.InMemorySignalingRelay(hub, "BobOneWay"));
+
+        await alice.Core.SignalingService.StartAsync();
+        await bob.Core.SignalingService.StartAsync();
+
+        using var aliceVm = new MainViewModel(alice.Core, alice.Settings, alice.Core.AvatarManager as AvaloniaAvatarManager, ownsCore: false);
+        using var bobVm = new MainViewModel(bob.Core, bob.Settings, bob.Core.AvatarManager as AvaloniaAvatarManager, ownsCore: false);
+
+        // Only Alice adds Bob via Bob's Invite URI (one-way!)
+        aliceVm.InviteOrKeyInput = new PublicKey("OneWayBob", bob.Core.MyNodeID).ToInviteUri("OneWayNet");
+        aliceVm.ImportInviteCommand.Execute(null);
+        Dispatcher.UIThread.RunJobs();
+
+        // Bob automatically receives the Incoming Public Key prompt without pasting anything!
+        await TestNodeHarness.WaitUntilAsync(() =>
+        {
+            Dispatcher.UIThread.RunJobs();
+            return bobVm.IsAcceptKeyDialogOpen &&
+                   string.Equals(bobVm.ActiveIncomingKey?.NodeId, alice.Core.MyNodeID, StringComparison.OrdinalIgnoreCase);
+        }, timeoutMs: 8000, timeoutMessage: "Bob did not receive the one-way friend request prompt.");
+
+        Assert.Equal("OneWayAlice", bobVm.ActiveIncomingKey?.NickName);
+
+        // Bob clicks Trust Public Key -> both automatically establish encrypted WebRTC + E2E Meshwork link!
+        bobVm.AcceptIncomingKeyCommand.Execute(null);
+        Dispatcher.UIThread.RunJobs();
+
+        await TestNodeHarness.WaitUntilAsync(() =>
+        {
+            Dispatcher.UIThread.RunJobs();
+            return TestNodeHarness.IsE2EReady(alice.Network, bob.Core.MyNodeID) &&
+                   TestNodeHarness.IsE2EReady(bob.Network, alice.Core.MyNodeID);
+        }, timeoutMs: 12000, timeoutMessage: "One-way accepted peers did not automatically connect over WebRTC.");
+
+        // Also exercise classic Edit Friend dialog in Preferences -> Networks
+        bobVm.SelectedTrustedPeer = bobVm.TrustedPeers.First(t => t.NodeId == alice.Core.MyNodeID);
+        bobVm.OpenEditFriendDialogCommand.Execute(null);
+        Assert.True(bobVm.IsEditFriendDialogOpen);
+        bobVm.SelectedTrustedAllowProfile = false;
+        bobVm.ApplyTrustedPeerPermissionsCommand.Execute(null);
+        Assert.False(bobVm.IsEditFriendDialogOpen);
+        Assert.False(bob.Network.TrustedNodes[alice.Core.MyNodeID].AllowProfile);
+    }
 }

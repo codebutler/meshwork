@@ -83,6 +83,27 @@ public sealed partial class MainViewModel
     [ObservableProperty]
     private bool isStartupProblemsDialogOpen;
 
+    [ObservableProperty]
+    private bool isEditFriendDialogOpen;
+
+    [ObservableProperty]
+    private bool showPacketInspector;
+
+    [ObservableProperty]
+    private bool selectedTrustedAllowProfile = true;
+
+    [ObservableProperty]
+    private bool selectedTrustedAllowConnect = true;
+
+    [ObservableProperty]
+    private string selectedTrustedDestinationsText = string.Empty;
+
+    [ObservableProperty]
+    private string selectedTrustedArmoredKey = string.Empty;
+
+    [ObservableProperty]
+    private TrustedPeerItemViewModel? selectedConnectTrustedPeer;
+
     // Chatroom Invite dialog state
     [ObservableProperty]
     private PeerSummaryItem? inviteChatTargetPeer;
@@ -179,6 +200,15 @@ public sealed partial class MainViewModel
     partial void OnIsTransferDetailsDialogOpenChanged(bool value) => OnPropertyChanged(nameof(IsAnyDialogOpen));
     partial void OnIsIndexingStatusDialogOpenChanged(bool value) => OnPropertyChanged(nameof(IsAnyDialogOpen));
     partial void OnIsStartupProblemsDialogOpenChanged(bool value) => OnPropertyChanged(nameof(IsAnyDialogOpen));
+    partial void OnIsEditFriendDialogOpenChanged(bool value) => OnPropertyChanged(nameof(IsAnyDialogOpen));
+
+    partial void OnSelectedNetworkItemChanged(NetworkListItemViewModel? value)
+    {
+        if (value?.NetworkRef != null && !ReferenceEquals(SelectedNetwork, value.NetworkRef))
+        {
+            SelectedNetwork = value.NetworkRef;
+        }
+    }
 
     partial void OnSelectedSearchFileTypeChanged(string value) => RefreshFilteredSearchResults();
     partial void OnSearchMinSizeMbChanged(string value) => RefreshFilteredSearchResults();
@@ -245,6 +275,7 @@ public sealed partial class MainViewModel
         IsTransferDetailsDialogOpen = false;
         IsIndexingStatusDialogOpen = false;
         IsStartupProblemsDialogOpen = false;
+        IsEditFriendDialogOpen = false;
     }
 
     private bool IsAnyParityDialogOpen =>
@@ -255,7 +286,120 @@ public sealed partial class MainViewModel
         IsFilePropertiesDialogOpen ||
         IsTransferDetailsDialogOpen ||
         IsIndexingStatusDialogOpen ||
-        IsStartupProblemsDialogOpen;
+        IsStartupProblemsDialogOpen ||
+        IsEditFriendDialogOpen;
+
+    [RelayCommand]
+    private void OpenEditFriendDialog()
+    {
+        var target = SelectedTrustedPeer;
+        if (target == null)
+        {
+            StatusBanner = "Select a trusted friend to edit.";
+            return;
+        }
+
+        SyncEditFriendFields(target);
+        IsEditFriendDialogOpen = true;
+    }
+
+    [RelayCommand]
+    private void CloseEditFriendDialog()
+    {
+        IsEditFriendDialogOpen = false;
+    }
+
+    private void SyncEditFriendFields(TrustedPeerItemViewModel? value)
+    {
+        if (value == null)
+        {
+            SelectedTrustedAllowProfile = false;
+            SelectedTrustedAllowConnect = false;
+            SelectedTrustedDestinationsText = string.Empty;
+            SelectedTrustedArmoredKey = string.Empty;
+            return;
+        }
+
+        SelectedTrustedAllowProfile = value.TrustedRef.AllowProfile;
+        SelectedTrustedAllowConnect = value.TrustedRef.AllowConnect;
+        var dests = value.TrustedRef.GetDestinations(MeshCore);
+        SelectedTrustedDestinationsText = dests != null && dests.Length > 0
+            ? string.Join(Environment.NewLine, dests.Select(d => $"{d.FriendlyTypeName}: {d}"))
+            : "Discovered automatically via serverless P2P / LAN";
+        try
+        {
+            SelectedTrustedArmoredKey = new PublicKey(value.Identifier, value.NodeId).ToArmoredString();
+        }
+        catch
+        {
+            SelectedTrustedArmoredKey = value.NodeId;
+        }
+    }
+
+    [RelayCommand]
+    private async System.Threading.Tasks.Task ConnectSelectedTrustedFriendAsync()
+    {
+        var target = SelectedConnectTrustedPeer ?? SelectedTrustedPeer;
+        if (SelectedNetwork == null || target == null)
+        {
+            StatusBanner = "Select a trusted friend to connect to.";
+            return;
+        }
+
+        try
+        {
+            if (SelectedNetwork.Nodes.TryGetValue(target.NodeId, out var onlineNode))
+            {
+                var status = await SelectedNetwork.ConnectToPeerAsync(onlineNode);
+                IsConnectDialogOpen = false;
+                StatusBanner = status;
+                return;
+            }
+
+            var stub = new Node(SelectedNetwork, target.NodeId);
+            var result = await SelectedNetwork.ConnectToPeerAsync(stub);
+            SelectedNetwork.Core.SignalingService.TriggerPeerDiscovery(SelectedNetwork, target.NodeId);
+            IsConnectDialogOpen = false;
+            StatusBanner = result;
+        }
+        catch (Exception ex)
+        {
+            StatusBanner = $"Connect failed: {ex.Message}";
+        }
+    }
+
+    [RelayCommand]
+    private void CloseConversation(ChatConversationItem? item)
+    {
+        if (item == null)
+        {
+            return;
+        }
+        var net = item.NetworkRef ?? SelectedNetwork;
+        try
+        {
+            if (net != null && item.RoomRef != null && item.RoomRef.InRoom)
+            {
+                net.LeaveChat(item.RoomRef);
+                StatusBanner = $"Left chatroom {item.RoomRef.Name}.";
+            }
+        }
+        catch (Exception ex)
+        {
+            StatusBanner = $"Leave chat failed: {ex.Message}";
+        }
+        ChatConversations.Remove(item);
+        RecalculateUnreadMessages();
+        if (ReferenceEquals(SelectedConversation, item))
+        {
+            SelectedConversation = ChatConversations.FirstOrDefault();
+            if (SelectedConversation == null)
+            {
+                IsShowingChatroomList = true;
+            }
+        }
+        RebuildChatRooms();
+    }
 
     // ------------------------------------------------------------------
     // Multi-Network Management & Grouped Users Sidebar

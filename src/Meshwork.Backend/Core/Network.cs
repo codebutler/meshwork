@@ -344,7 +344,7 @@ namespace Meshwork.Backend.Core
 			if (info.AllowAutoConnect &&
 			    !LocalConnections.Any(c => string.Equals(c.NodeRemote?.NodeID, info.NodeId, StringComparison.OrdinalIgnoreCase))) {
 				if (Core.SignalingService.Relays.Length > 0) {
-					Core.SignalingService.TriggerNetworkDiscovery(this);
+					Core.SignalingService.TriggerPeerDiscovery(this, info.NodeId);
 				}
 
 				if (!System.OperatingSystem.IsBrowser() && Core.LanDiscovery.IsRunning) {
