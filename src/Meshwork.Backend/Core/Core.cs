@@ -113,6 +113,12 @@ namespace Meshwork.Backend.Core
 			}
 
 			started = true;
+
+			FileTransferManager.Provider.GlobalDownloadSpeedLimit =
+				settings.EnableGlobalDownloadSpeedLimit ? settings.GlobalDownloadSpeedLimit * 1024 : 0;
+			FileTransferManager.Provider.GlobalUploadSpeedLimit =
+				settings.EnableGlobalUploadSpeedLimit ? settings.GlobalUploadSpeedLimit * 1024 : 0;
+
 			Started?.Invoke(null, EventArgs.Empty);
 		}
 
@@ -313,8 +319,11 @@ namespace Meshwork.Backend.Core
 			return network;
 		}
 
-		private void RemoveNetwork(Network network)
+		public void RemoveNetwork(Network network)
 		{
+			if (network == null) {
+				return;
+			}
 			network.Stop();
 			lock (networks) {
 				networks.Remove(network);

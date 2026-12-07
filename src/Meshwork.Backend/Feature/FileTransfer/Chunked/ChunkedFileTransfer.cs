@@ -45,7 +45,7 @@ namespace Meshwork.Backend.Feature.FileTransfer.Chunked
             }
         }
 
-        public string CompletedFilePath => completedFilePath;
+        public override string CompletedFilePath => completedFilePath;
 
         public override FileTransferDirection Direction =>
             file is LocalFile ? FileTransferDirection.Upload : FileTransferDirection.Download;
@@ -296,7 +296,7 @@ namespace Meshwork.Backend.Feature.FileTransfer.Chunked
                 }
 
                 if (status == FileTransferStatus.Transfering) {
-                    RequestNextChunkLocked(remoteFile);
+                    ScheduleNextChunkLocked(remoteFile, data.Length);
                 }
             }
         }
@@ -368,6 +368,33 @@ namespace Meshwork.Backend.Feature.FileTransfer.Chunked
             }
         }
 
+        private int GetEffectiveDownloadLimitBytesPerSec()
+        {
+            var globalLimit = core.FileTransferManager?.Provider?.GlobalDownloadSpeedLimit ?? 0;
+            if (downloadSpeedLimit > 0 && globalLimit > 0) {
+                return Math.Min(downloadSpeedLimit, globalLimit);
+            }
+            return downloadSpeedLimit > 0 ? downloadSpeedLimit : globalLimit;
+        }
+
+        private void ScheduleNextChunkLocked(RemoteFile remoteFile, int lastChunkBytes)
+        {
+            var limitBps = GetEffectiveDownloadLimitBytesPerSec();
+            if (limitBps > 0 && lastChunkBytes > 0) {
+                var delayMs = (int)Math.Clamp((lastChunkBytes * 1000.0) / limitBps, 5, 2000);
+                _ = System.Threading.Tasks.Task.Run(async () => {
+                    await System.Threading.Tasks.Task.Delay(delayMs).ConfigureAwait(false);
+                    lock (syncLock) {
+                        if (status == FileTransferStatus.Transfering) {
+                            RequestNextChunkLocked(remoteFile);
+                        }
+                    }
+                });
+                return;
+            }
+            RequestNextChunkLocked(remoteFile);
+        }
+
         private void RequestNextChunkLocked(RemoteFile remoteFile)
         {
             if (peers.Count == 0) {
@@ -375,10 +402,15 @@ namespace Meshwork.Backend.Feature.FileTransfer.Chunked
                 return;
             }
 
-            for (var i = 0; i < remoteFile.Pieces.Length; i++) {
+            // Swarm across up to 4 peers concurrently when multiple peers hold the same file
+            var maxInFlight = Math.Min(Math.Max(1, peers.Count), 4);
+            if (GetEffectiveDownloadLimitBytesPerSec() > 0) {
+                maxInFlight = 1;
+            }
+
+            for (var i = 0; i < remoteFile.Pieces.Length && inFlightPieces.Count < maxInFlight; i++) {
                 if (!receivedPieces.Contains(i) && !inFlightPieces.Contains(i)) {
                     RequestPieceFromPeerLocked(remoteFile, i, 0);
-                    return;
                 }
             }
         }

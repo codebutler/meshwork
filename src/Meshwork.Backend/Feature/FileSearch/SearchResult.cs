@@ -112,12 +112,22 @@ namespace Meshwork.Backend.Feature.FileSearch
 		public void Download ()
 		{
 			if (Type == SearchResultType.File) {
-				// FIXME: Find other sources for file!
-				
 				var path = PathUtil.Join(m_Node.Directory.FullPath, m_Listing.FullPath);
 				Node.Network.Core.FileSystem.BeginGetFileDetails(path, delegate (IFile file) {
-					m_Node.Network.DownloadFile(m_Node, (RemoteFile)file);
-				});				
+					var transfer = m_Node.Network.DownloadFile(m_Node, (RemoteFile)file);
+					if (transfer != null && !string.IsNullOrEmpty(InfoHash) && m_Search.AllFileResults.TryGetValue(InfoHash, out var sources)) {
+						var addedAny = false;
+						foreach (var alt in sources) {
+							if (alt?.Node != null && alt.Node.NodeID != m_Node.NodeID && alt.Node.NodeID != Node.Network.Core.MyNodeID) {
+								transfer.AddPeer(alt.Node.Network, alt.Node);
+								addedAny = true;
+							}
+						}
+						if (addedAny) {
+							transfer.Start();
+						}
+					}
+				});
 			} else {
 				throw new InvalidOperationException("Cannot download directories");
 			}

@@ -49,6 +49,9 @@
                     <MenuItem Header="Post _Memo…" Command="{Binding OpenPostMemoDialogCommand}" />
                     <MenuItem Header="_Join Chatroom…" Command="{Binding OpenJoinChatDialogCommand}" />
                     <Separator />
+                    <MenuItem Header="Indexing _Status…" Command="{Binding OpenIndexingStatusDialogCommand}" />
+                    <MenuItem Header="Startup _Problems…" Command="{Binding OpenStartupProblemsDialogCommand}" IsVisible="{Binding HasStartupProblems}" />
+                    <Separator />
                     <MenuItem Header="_Quit" Click="OnQuitMenuClick" />
                 </MenuItem>
                 <MenuItem Header="_Edit">
@@ -93,12 +96,27 @@
 
                         <Border Width="1" Background="#C4C4C4" Margin="4,3" />
 
-                        <Button Classes="toolButton" Command="{Binding OpenPreferencesDialogCommand}" ToolTip.Tip="Configure identity, sharing, and ports">
+                        <Button Classes="toolButton" Command="{Binding OpenPreferencesDialogCommand}" ToolTip.Tip="Configure identity, networks, sharing, and ports">
                             <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
                                 <Image Source="avares://Meshwork.Client.Avalonia/Assets/stock_icons/gtk-preferences_24.png" Width="20" Height="20" />
                                 <TextBlock Text="Preferences" VerticalAlignment="Center" />
                             </StackPanel>
                         </Button>
+
+                        <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" Margin="8,0,0,0"
+                                    IsVisible="{Binding HasMultipleNetworks}">
+                            <Border Width="1" Background="#C4C4C4" Margin="0,3" />
+                            <TextBlock Text="Network:" FontSize="11.5" Foreground="#444444" VerticalAlignment="Center" />
+                            <ComboBox ItemsSource="{Binding Networks}"
+                                      SelectedItem="{Binding SelectedNetwork, Mode=TwoWay}"
+                                      MinWidth="135" Height="26" FontSize="12" Padding="6,2" VerticalAlignment="Center">
+                                <ComboBox.ItemTemplate>
+                                    <DataTemplate x:DataType="core:Network">
+                                        <TextBlock Text="{Binding NetworkName}" />
+                                    </DataTemplate>
+                                </ComboBox.ItemTemplate>
+                            </ComboBox>
+                        </StackPanel>
                     </StackPanel>
 
                     <!-- Right-aligned FileSearchEntry just like original MainWindow -->
@@ -127,9 +145,21 @@
                     BorderBrush="#C4C4C4"
                     BorderThickness="0,1,0,0"
                     Padding="10,4">
-                <Grid ColumnDefinitions="*,Auto">
+                <Grid ColumnDefinitions="*,Auto,Auto,Auto">
                     <TextBlock Text="{Binding StatusSummary}" FontSize="11.5" Foreground="#333333" VerticalAlignment="Center" />
-                    <TextBlock Grid.Column="1" Text="{Binding StatusBanner}" FontSize="11.5" Foreground="#666666" VerticalAlignment="Center" />
+                    <Button Grid.Column="1"
+                            IsVisible="{Binding IsIndexingOrHashing}"
+                            Content="{Binding IndexingStatusText}"
+                            Command="{Binding OpenIndexingStatusDialogCommand}"
+                            FontSize="11" Padding="6,1" Margin="8,0,0,0"
+                            Background="#E2ECF8" BorderBrush="#9DBCE2" BorderThickness="1" />
+                    <Button Grid.Column="2"
+                            IsVisible="{Binding HasStartupProblems}"
+                            Content="⚠ Startup Warnings"
+                            Command="{Binding OpenStartupProblemsDialogCommand}"
+                            FontSize="11" Padding="6,1" Margin="8,0,0,0"
+                            Background="#FFF1D6" BorderBrush="#E2B25A" BorderThickness="1" />
+                    <TextBlock Grid.Column="3" Text="{Binding StatusBanner}" FontSize="11.5" Foreground="#666666" VerticalAlignment="Center" Margin="10,0,0,0" />
                 </Grid>
             </Border>
 
@@ -221,30 +251,56 @@
                             </Button>
                         </StackPanel>
 
-                        <!-- Middle Dynamic Active Searches Area -->
+                        <!-- Middle Saved & Active Searches Area -->
                         <ScrollViewer>
-                            <ItemsControl ItemsSource="{Binding ActiveSearches}" x:CompileBindings="False">
-                                <ItemsControl.ItemTemplate>
-                                    <DataTemplate>
-                                        <Grid ColumnDefinitions="*,Auto" Margin="6,2">
-                                            <Button Background="Transparent" BorderThickness="0" Padding="4,3"
-                                                    HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
-                                                    Command="{Binding $parent[UserControl].DataContext.OpenActiveSearchCommand}"
-                                                    CommandParameter="{Binding}">
-                                                <StackPanel Orientation="Horizontal" Spacing="6">
-                                                    <Image Source="avares://Meshwork.Client.Avalonia/Assets/stock_icons/find_16.png" Width="14" Height="14" />
-                                                    <TextBlock Text="{Binding DisplayLabel}" FontSize="12" TextTrimming="CharacterEllipsis" />
-                                                </StackPanel>
-                                            </Button>
-                                            <Button Grid.Column="1" Background="Transparent" BorderThickness="0" Padding="4,2"
-                                                    Command="{Binding $parent[UserControl].DataContext.RemoveActiveSearchCommand}"
-                                                    CommandParameter="{Binding}">
-                                                <Image Source="avares://Meshwork.Client.Avalonia/Assets/smallclose.png" Width="10" Height="10" />
-                                            </Button>
-                                        </Grid>
-                                    </DataTemplate>
-                                </ItemsControl.ItemTemplate>
-                            </ItemsControl>
+                            <StackPanel>
+                                <ItemsControl ItemsSource="{Binding SavedSearches}" x:CompileBindings="False">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Grid ColumnDefinitions="*,Auto" Margin="6,1">
+                                                <Button Background="Transparent" BorderThickness="0" Padding="4,3"
+                                                        HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
+                                                        ToolTip.Tip="{Binding SummaryText}"
+                                                        Command="{Binding $parent[UserControl].DataContext.OpenSavedSearchCommand}"
+                                                        CommandParameter="{Binding}">
+                                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                                        <Image Source="avares://Meshwork.Client.Avalonia/Assets/star1_16.png" Width="14" Height="14" />
+                                                        <TextBlock Text="{Binding Name}" FontSize="12" TextTrimming="CharacterEllipsis" />
+                                                    </StackPanel>
+                                                </Button>
+                                                <Button Grid.Column="1" Background="Transparent" BorderThickness="0" Padding="4,2"
+                                                        Command="{Binding $parent[UserControl].DataContext.RemoveSavedSearchCommand}"
+                                                        CommandParameter="{Binding}">
+                                                    <Image Source="avares://Meshwork.Client.Avalonia/Assets/smallclose.png" Width="10" Height="10" />
+                                                </Button>
+                                            </Grid>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+
+                                <ItemsControl ItemsSource="{Binding ActiveSearches}" x:CompileBindings="False">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Grid ColumnDefinitions="*,Auto" Margin="6,2">
+                                                <Button Background="Transparent" BorderThickness="0" Padding="4,3"
+                                                        HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
+                                                        Command="{Binding $parent[UserControl].DataContext.OpenActiveSearchCommand}"
+                                                        CommandParameter="{Binding}">
+                                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                                        <Image Source="avares://Meshwork.Client.Avalonia/Assets/stock_icons/find_16.png" Width="14" Height="14" />
+                                                        <TextBlock Text="{Binding DisplayLabel}" FontSize="12" TextTrimming="CharacterEllipsis" />
+                                                    </StackPanel>
+                                                </Button>
+                                                <Button Grid.Column="1" Background="Transparent" BorderThickness="0" Padding="4,2"
+                                                        Command="{Binding $parent[UserControl].DataContext.RemoveActiveSearchCommand}"
+                                                        CommandParameter="{Binding}">
+                                                    <Image Source="avares://Meshwork.Client.Avalonia/Assets/smallclose.png" Width="10" Height="10" />
+                                                </Button>
+                                            </Grid>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </StackPanel>
                         </ScrollViewer>
                     </DockPanel>
                 </Border>
@@ -264,8 +320,10 @@
                                     <ContextMenu>
                                         <MenuItem Header="Send Message" Command="{Binding OpenDirectMessageCommand}" IsEnabled="{Binding CanMessageSelectedPeer}" />
                                         <MenuItem Header="Browse Shared Files" Command="{Binding BrowseSelectedPeerCommand}" IsEnabled="{Binding HasSelectedPeer}" />
+                                        <MenuItem Header="User Info…" Command="{Binding OpenUserInfoDialogCommand}" IsEnabled="{Binding HasSelectedPeer}" />
                                         <Separator />
                                         <MenuItem Header="Connect Directly" Command="{Binding ConnectSelectedPeerCommand}" IsEnabled="{Binding CanConnectSelectedPeer}" />
+                                        <MenuItem Header="Request Public Key" Command="{Binding RequestSelectedPeerKeyCommand}" IsEnabled="{Binding CanMessageSelectedPeer}" />
                                     </ContextMenu>
                                 </controls:ZoomableNetworkMapControl.ContextMenu>
                             </controls:ZoomableNetworkMapControl>
@@ -292,49 +350,67 @@
 
                         <GridSplitter Grid.Column="1" Width="4" Background="#D8D8D8" ResizeDirection="Columns" IsVisible="{Binding ShowUsersSidebar}" />
 
-                        <!-- Classic NetworkOverviewPage Right Users Sidebar -->
-                        <Border Grid.Column="2" Width="215" Background="#FFFFFF" BorderBrush="#BDBDBD" BorderThickness="1,0,0,0"
+                        <!-- Classic NetworkOverviewPage Multi-Network Users Sidebar -->
+                        <Border Grid.Column="2" Width="225" Background="#FFFFFF" BorderBrush="#BDBDBD" BorderThickness="1,0,0,0"
                                 IsVisible="{Binding ShowUsersSidebar}">
                             <DockPanel LastChildFill="True">
                                 <Border DockPanel.Dock="Top" Classes="fadingHeader">
-                                    <TextBlock Text="Users" FontWeight="Bold" FontSize="12" Foreground="#222222" />
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <TextBlock Text="Users" FontWeight="Bold" FontSize="12" Foreground="#222222" VerticalAlignment="Center" />
+                                        <Button Grid.Column="1" Content="Info" Padding="6,1" FontSize="11"
+                                                Command="{Binding OpenUserInfoDialogCommand}" IsEnabled="{Binding HasSelectedPeer}" />
+                                    </Grid>
                                 </Border>
 
-                                <DockPanel LastChildFill="True">
-                                    <!-- Network Header Row (just like TreeStore parent node) -->
-                                    <Border DockPanel.Dock="Top" Background="#F7F7F7" BorderBrush="#E5E5E5" BorderThickness="0,0,0,1" Padding="8,5">
-                                        <StackPanel Orientation="Horizontal" Spacing="6">
-                                            <Image Source="avares://Meshwork.Client.Avalonia/Assets/stock_icons/stock_internet_16.png" Width="14" Height="14" />
-                                            <TextBlock Text="{Binding SelectedNetwork.NetworkName, FallbackValue='Meshwork'}" FontWeight="SemiBold" FontSize="12" />
-                                        </StackPanel>
-                                    </Border>
-
-                                    <ListBox ItemsSource="{Binding MeshPeers}"
-                                             SelectedItem="{Binding SelectedPeer, Mode=TwoWay}"
-                                             Background="#FFFFFF"
-                                             BorderThickness="0"
-                                             DoubleTapped="OnUsersListDoubleTapped">
-                                        <ListBox.ContextMenu>
-                                            <ContextMenu>
-                                                <MenuItem Header="Send Message" Command="{Binding OpenDirectMessageCommand}" IsEnabled="{Binding CanMessageSelectedPeer}" />
-                                                <MenuItem Header="Browse Shared Files" Command="{Binding BrowseSelectedPeerCommand}" IsEnabled="{Binding HasSelectedPeer}" />
-                                                <Separator />
-                                                <MenuItem Header="Connect Directly" Command="{Binding ConnectSelectedPeerCommand}" IsEnabled="{Binding CanConnectSelectedPeer}" />
-                                            </ContextMenu>
-                                        </ListBox.ContextMenu>
-                                        <ListBox.ItemTemplate>
-                                            <DataTemplate x:DataType="vm:PeerSummaryItem">
-                                                <StackPanel Orientation="Horizontal" Spacing="8" Margin="2,2">
-                                                    <Image Source="avares://Meshwork.Client.Avalonia/Assets/avatar-generic-small.png" Width="24" Height="24" VerticalAlignment="Center" />
-                                                    <StackPanel VerticalAlignment="Center">
-                                                        <TextBlock Text="{Binding NickName}" FontWeight="SemiBold" FontSize="12" />
-                                                        <TextBlock Text="{Binding StatsText}" Classes="muted" />
-                                                    </StackPanel>
+                                <ScrollViewer>
+                                    <ItemsControl ItemsSource="{Binding NetworkUserGroups}" x:CompileBindings="False">
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate>
+                                                <StackPanel>
+                                                    <Border Background="#F7F7F7" BorderBrush="#E5E5E5" BorderThickness="0,1,0,1" Padding="8,5">
+                                                        <StackPanel Orientation="Horizontal" Spacing="6">
+                                                            <Image Source="avares://Meshwork.Client.Avalonia/Assets/stock_icons/stock_internet_16.png" Width="14" Height="14" />
+                                                            <TextBlock Text="{Binding HeaderText}" FontWeight="SemiBold" FontSize="12" />
+                                                        </StackPanel>
+                                                    </Border>
+                                                    <ItemsControl ItemsSource="{Binding Users}">
+                                                        <ItemsControl.ItemTemplate>
+                                                            <DataTemplate>
+                                                                <Button Background="Transparent" BorderThickness="0" Padding="8,4"
+                                                                        HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
+                                                                        Command="{Binding $parent[UserControl].DataContext.SelectGroupedPeerCommand}"
+                                                                        CommandParameter="{Binding}"
+                                                                        DoubleTapped="OnGroupedUserDoubleTapped"
+                                                                        PointerPressed="OnGroupedUserPointerPressed">
+                                                                    <Button.ContextMenu>
+                                                                        <ContextMenu>
+                                                                            <MenuItem Header="Send Message" Command="{Binding $parent[UserControl].DataContext.OpenDirectMessageCommand}" IsEnabled="{Binding $parent[UserControl].DataContext.CanMessageSelectedPeer}" />
+                                                                            <MenuItem Header="Browse Shared Files" Command="{Binding $parent[UserControl].DataContext.BrowseSelectedPeerCommand}" IsEnabled="{Binding $parent[UserControl].DataContext.HasSelectedPeer}" />
+                                                                            <MenuItem Header="User Info…" Command="{Binding $parent[UserControl].DataContext.OpenUserInfoDialogCommand}" IsEnabled="{Binding $parent[UserControl].DataContext.HasSelectedPeer}" />
+                                                                            <Separator />
+                                                                            <MenuItem Header="Connect Directly" Command="{Binding $parent[UserControl].DataContext.ConnectSelectedPeerCommand}" IsEnabled="{Binding $parent[UserControl].DataContext.CanConnectSelectedPeer}" />
+                                                                            <MenuItem Header="Request Public Key" Command="{Binding $parent[UserControl].DataContext.RequestSelectedPeerKeyCommand}" IsEnabled="{Binding $parent[UserControl].DataContext.CanMessageSelectedPeer}" />
+                                                                        </ContextMenu>
+                                                                    </Button.ContextMenu>
+                                                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                                                        <Panel Width="24" Height="24" VerticalAlignment="Center">
+                                                                            <Image Source="avares://Meshwork.Client.Avalonia/Assets/avatar-generic-small.png" Width="24" Height="24" IsVisible="{Binding !HasCustomAvatar}" />
+                                                                            <Image Source="{Binding AvatarBitmap}" Width="24" Height="24" Stretch="UniformToFill" IsVisible="{Binding HasCustomAvatar}" />
+                                                                        </Panel>
+                                                                        <StackPanel VerticalAlignment="Center">
+                                                                            <TextBlock Text="{Binding NickName}" FontWeight="SemiBold" FontSize="12" />
+                                                                            <TextBlock Text="{Binding StatsText}" Classes="muted" />
+                                                                        </StackPanel>
+                                                                    </StackPanel>
+                                                                </Button>
+                                                            </DataTemplate>
+                                                        </ItemsControl.ItemTemplate>
+                                                    </ItemsControl>
                                                 </StackPanel>
                                             </DataTemplate>
-                                        </ListBox.ItemTemplate>
-                                    </ListBox>
-                                </DockPanel>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                </ScrollViewer>
                             </DockPanel>
                         </Border>
                     </Grid>
@@ -362,7 +438,7 @@
                                                     CommandParameter="{Binding}">
                                                 <StackPanel Orientation="Horizontal" Spacing="6">
                                                     <Image Source="avares://Meshwork.Client.Avalonia/Assets/stock_icons/internet-group-chat_16.png" Width="14" Height="14" />
-                                                    <TextBlock Text="{Binding Title}" />
+                                                    <TextBlock Text="{Binding TabLabel}" />
                                                 </StackPanel>
                                             </Button>
                                         </DataTemplate>
@@ -400,12 +476,15 @@
                             <!-- Active Chatroom / Direct Message Tab -->
                             <DockPanel IsVisible="{Binding HasActiveConversation}" LastChildFill="True">
                                 <Border DockPanel.Dock="Top" Classes="fadingHeader">
-                                    <Grid ColumnDefinitions="*,Auto">
+                                    <Grid ColumnDefinitions="*,Auto,Auto">
                                         <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                                             <TextBlock Text="{Binding SelectedConversation.Title, FallbackValue=''}" FontWeight="Bold" />
                                             <TextBlock Text="{Binding SelectedConversation.Subtitle, FallbackValue=''}" Classes="muted" VerticalAlignment="Center" />
                                         </StackPanel>
-                                        <Button Grid.Column="1" Content="Leave / Close" Padding="8,2" FontSize="11.5" Command="{Binding LeaveSelectedChatCommand}" />
+                                        <Button Grid.Column="1" Content="Invite Friend…" Padding="8,2" Margin="0,0,6,0" FontSize="11.5"
+                                                IsVisible="{Binding CanInviteToActiveChat}"
+                                                Command="{Binding OpenInviteToChatDialogCommand}" />
+                                        <Button Grid.Column="2" Content="Leave / Close" Padding="8,2" FontSize="11.5" Command="{Binding LeaveSelectedChatCommand}" />
                                     </Grid>
                                 </Border>
 
@@ -447,10 +526,11 @@
                     <Grid IsVisible="{Binding IsMemosSelected}" RowDefinitions="*,4,240">
                         <DockPanel Grid.Row="0" LastChildFill="True">
                             <Border DockPanel.Dock="Top" Classes="fadingHeader">
-                                <Grid ColumnDefinitions="*,Auto,Auto">
+                                <Grid ColumnDefinitions="*,Auto,Auto,Auto">
                                     <TextBlock Text="Memos" FontWeight="SemiBold" VerticalAlignment="Center" />
                                     <Button Grid.Column="1" Content="Post Memo…" Padding="10,3" Margin="0,0,6,0" Command="{Binding OpenPostMemoDialogCommand}" />
-                                    <Button Grid.Column="2" Content="Delete" Padding="10,3" Command="{Binding DeleteSelectedMemoCommand}" />
+                                    <Button Grid.Column="2" Content="Edit…" Padding="10,3" Margin="0,0,6,0" Command="{Binding OpenEditMemoDialogCommand}" IsEnabled="{Binding CanEditOrDeleteSelectedMemo}" />
+                                    <Button Grid.Column="3" Content="Delete" Padding="10,3" Command="{Binding DeleteSelectedMemoCommand}" IsEnabled="{Binding CanEditOrDeleteSelectedMemo}" />
                                 </Grid>
                             </Border>
                             <DataGrid x:CompileBindings="False"
@@ -518,6 +598,7 @@
 
                                 <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
                                     <Button Content="Open" Padding="10,3" Command="{Binding OpenSelectedDirectoryCommand}" />
+                                    <Button Content="Properties…" Padding="10,3" Command="{Binding OpenSelectedBrowseFilePropertiesCommand}" />
                                     <Button Content="Download" Padding="10,3" Command="{Binding DownloadSelectedFileCommand}" />
                                 </StackPanel>
                             </Grid>
@@ -531,6 +612,14 @@
                                   IsReadOnly="True"
                                   GridLinesVisibility="Horizontal"
                                   DoubleTapped="OnBrowseGridDoubleTapped">
+                            <DataGrid.ContextMenu>
+                                <ContextMenu>
+                                    <MenuItem Header="Open Folder" Command="{Binding OpenSelectedDirectoryCommand}" />
+                                    <MenuItem Header="Download" Command="{Binding DownloadSelectedFileCommand}" />
+                                    <Separator />
+                                    <MenuItem Header="Properties…" Command="{Binding OpenSelectedBrowseFilePropertiesCommand}" />
+                                </ContextMenu>
+                            </DataGrid.ContextMenu>
                             <DataGrid.Columns>
                                 <DataGridTemplateColumn Header="" Width="34">
                                     <DataGridTemplateColumn.CellTemplate>
@@ -555,13 +644,27 @@
                     <!-- 4: New Search & Search Results -->
                     <DockPanel IsVisible="{Binding IsFileSearchSelected}" LastChildFill="True">
                         <Border DockPanel.Dock="Top" Classes="fadingHeader" Padding="8,6">
-                            <Grid ColumnDefinitions="Auto,*,Auto,Auto,Auto">
-                                <TextBlock Text="Search:" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,8,0" />
-                                <TextBox Grid.Column="1" PlaceholderText="Filename or keyword…" Text="{Binding SearchQuery}" KeyDown="OnSearchInputKeyDown" Margin="0,0,8,0" />
-                                <Button Grid.Column="2" Content="Search" Padding="12,4" Margin="0,0,6,0" Command="{Binding RunSearchCommand}" />
-                                <Button Grid.Column="3" Content="Clear" Padding="10,4" Margin="0,0,6,0" Command="{Binding ClearSearchCommand}" />
-                                <Button Grid.Column="4" Content="Download" Padding="12,4" Command="{Binding DownloadSelectedSearchResultCommand}" />
-                            </Grid>
+                            <StackPanel Spacing="6">
+                                <Grid ColumnDefinitions="Auto,*,Auto,Auto,Auto,Auto">
+                                    <TextBlock Text="Search:" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,8,0" />
+                                    <TextBox Grid.Column="1" PlaceholderText="Filename or keyword…" Text="{Binding SearchQuery}" KeyDown="OnSearchInputKeyDown" Margin="0,0,8,0" />
+                                    <Button Grid.Column="2" Content="Search" Padding="12,4" Margin="0,0,6,0" Command="{Binding RunSearchCommand}" />
+                                    <Button Grid.Column="3" Content="Clear" Padding="10,4" Margin="0,0,6,0" Command="{Binding ClearSearchCommand}" />
+                                    <Button Grid.Column="4" Content="Properties…" Padding="10,4" Margin="0,0,6,0" Command="{Binding OpenSelectedSearchResultPropertiesCommand}" />
+                                    <Button Grid.Column="5" Content="Download" Padding="12,4" Command="{Binding DownloadSelectedSearchResultCommand}" />
+                                </Grid>
+                                <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                    <TextBlock Text="Type:" FontSize="11.5" Foreground="#444444" VerticalAlignment="Center" />
+                                    <ComboBox ItemsSource="{Binding SearchFileTypeOptions}" SelectedItem="{Binding SelectedSearchFileType, Mode=TwoWay}" Width="110" FontSize="11.5" />
+                                    <TextBlock Text="Scope:" FontSize="11.5" Foreground="#444444" VerticalAlignment="Center" />
+                                    <ComboBox ItemsSource="{Binding SearchScopeOptions}" SelectedItem="{Binding SelectedSearchScope, Mode=TwoWay}" Width="135" FontSize="11.5" />
+                                    <TextBlock Text="Min MB:" FontSize="11.5" Foreground="#444444" VerticalAlignment="Center" />
+                                    <TextBox Text="{Binding SearchMinSizeMb}" Width="62" FontSize="11.5" PlaceholderText="0" />
+                                    <TextBlock Text="Max MB:" FontSize="11.5" Foreground="#444444" VerticalAlignment="Center" />
+                                    <TextBox Text="{Binding SearchMaxSizeMb}" Width="62" FontSize="11.5" PlaceholderText="∞" />
+                                    <Button Content="★ Save Search" Padding="8,3" FontSize="11.5" Command="{Binding SaveCurrentSearchCommand}" />
+                                </StackPanel>
+                            </StackPanel>
                         </Border>
 
                         <DataGrid x:CompileBindings="False"
@@ -571,6 +674,12 @@
                                   IsReadOnly="True"
                                   GridLinesVisibility="Horizontal"
                                   DoubleTapped="OnSearchGridDoubleTapped">
+                            <DataGrid.ContextMenu>
+                                <ContextMenu>
+                                    <MenuItem Header="Download" Command="{Binding DownloadSelectedSearchResultCommand}" />
+                                    <MenuItem Header="Properties…" Command="{Binding OpenSelectedSearchResultPropertiesCommand}" />
+                                </ContextMenu>
+                            </DataGrid.ContextMenu>
                             <DataGrid.Columns>
                                 <DataGridTemplateColumn Header="" Width="34">
                                     <DataGridTemplateColumn.CellTemplate>
@@ -581,9 +690,11 @@
                                     </DataGridTemplateColumn.CellTemplate>
                                 </DataGridTemplateColumn>
                                 <DataGridTextColumn Header="Name" Binding="{Binding Name}" Width="2*" />
-                                <DataGridTextColumn Header="User" Binding="{Binding PeerNick}" Width="130" />
-                                <DataGridTextColumn Header="Size" Binding="{Binding SizeText}" Width="110" />
-                                <DataGridTextColumn Header="Path" Binding="{Binding FullPath}" Width="2*" />
+                                <DataGridTextColumn Header="User" Binding="{Binding PeerNick}" Width="120" />
+                                <DataGridTextColumn Header="Network" Binding="{Binding NetworkName}" Width="115" />
+                                <DataGridTextColumn Header="Type" Binding="{Binding ItemType}" Width="85" />
+                                <DataGridTextColumn Header="Size" Binding="{Binding SizeText}" Width="100" />
+                                <DataGridTextColumn Header="Path" Binding="{Binding FullPath}" Width="1.6*" />
                             </DataGrid.Columns>
                         </DataGrid>
                     </DockPanel>
@@ -595,6 +706,14 @@
                                 <Button Content="Pause" Padding="10,3" Command="{Binding PauseSelectedTransferCommand}" />
                                 <Button Content="Resume" Padding="10,3" Command="{Binding ResumeSelectedTransferCommand}" />
                                 <Button Content="Cancel" Padding="10,3" Command="{Binding CancelSelectedTransferCommand}" />
+                                <Button Content="Details…" Padding="10,3" Command="{Binding OpenTransferDetailsDialogCommand}" />
+                                <Button Content="Open File" Padding="10,3"
+                                        IsVisible="{Binding IsDesktopPlatform}"
+                                        IsEnabled="{Binding CanOpenSelectedTransferFile}"
+                                        Command="{Binding OpenCompletedTransferFileCommand}" />
+                                <Button Content="Open Folder" Padding="10,3"
+                                        IsVisible="{Binding IsDesktopPlatform}"
+                                        Command="{Binding OpenCompletedTransferFolderCommand}" />
                                 <Button Content="Clear Completed" Padding="10,3" Command="{Binding RemoveCompletedTransfersCommand}" />
                             </StackPanel>
                         </Border>
@@ -604,7 +723,8 @@
                                   SelectedItem="{Binding SelectedTransfer, Mode=TwoWay}"
                                   AutoGenerateColumns="False"
                                   IsReadOnly="True"
-                                  GridLinesVisibility="Horizontal">
+                                  GridLinesVisibility="Horizontal"
+                                  DoubleTapped="OnTransfersGridDoubleTapped">
                             <DataGrid.Columns>
                                 <DataGridTemplateColumn Header="" Width="34">
                                     <DataGridTemplateColumn.CellTemplate>
@@ -883,17 +1003,28 @@
             </Grid>
         </DockPanel>
 
-        <!-- Native-Style Modal Dialog Overlay (Connect, Post Memo, Join Chat, Preferences, About) -->
+        <!-- Native-Style Modal Dialog Overlay -->
         <Grid IsVisible="{Binding IsAnyDialogOpen}" Background="#55000000">
 
             <!-- Connect to a Friend Dialog -->
-            <Border IsVisible="{Binding IsConnectDialogOpen}" Classes="dialogSurface" Width="540" VerticalAlignment="Center" HorizontalAlignment="Center" Padding="16">
+            <Border IsVisible="{Binding IsConnectDialogOpen}" Classes="dialogSurface" Width="560" VerticalAlignment="Center" HorizontalAlignment="Center" Padding="16">
                 <StackPanel Spacing="12">
                     <Grid ColumnDefinitions="Auto,*,Auto">
                         <Image Source="avares://Meshwork.Client.Avalonia/Assets/stock_icons/connect_24.png" Width="24" Height="24" Margin="0,0,10,0" />
                         <TextBlock Grid.Column="1" Text="Connect to a Friend" FontSize="15" FontWeight="Bold" VerticalAlignment="Center" />
                         <Button Grid.Column="2" Content="✕" Padding="6,2" Background="Transparent" BorderThickness="0" Command="{Binding CloseAllDialogsCommand}" />
                     </Grid>
+
+                    <StackPanel Orientation="Horizontal" Spacing="8" IsVisible="{Binding HasMultipleNetworks}">
+                        <TextBlock Text="Active Network:" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" />
+                        <ComboBox ItemsSource="{Binding Networks}" SelectedItem="{Binding SelectedNetwork, Mode=TwoWay}" MinWidth="180">
+                            <ComboBox.ItemTemplate>
+                                <DataTemplate x:DataType="core:Network">
+                                    <TextBlock Text="{Binding NetworkName}" />
+                                </DataTemplate>
+                            </ComboBox.ItemTemplate>
+                        </ComboBox>
+                    </StackPanel>
 
                     <TabControl Padding="8">
                         <TabItem Header="Share / Trust Invite">
@@ -906,7 +1037,7 @@
 
                                 <Border Height="1" Background="#D4D4D4" Margin="0,4" />
 
-                                <TextBlock Text="Add Friend by Invite URI or Ed25519 NodeID:" FontWeight="SemiBold" FontSize="12" />
+                                <TextBlock Text="Add Friend by Invite URI or Ed25519 NodeID (auto-joins the invite's network):" FontWeight="SemiBold" FontSize="12" />
                                 <TextBox PlaceholderText="meshwork://invite/... or 64-hex NodeID" Text="{Binding InviteOrKeyInput}" />
                                 <TextBox PlaceholderText="Optional nickname" Text="{Binding PeerNickNameInput}" />
                                 <Button Content="Add Trusted Friend" HorizontalAlignment="Right" Padding="12,5" Command="{Binding ImportInviteCommand}" />
@@ -941,31 +1072,41 @@
                 </StackPanel>
             </Border>
 
-            <!-- Post Memo Dialog -->
+            <!-- Post / Edit Memo Dialog -->
             <Border IsVisible="{Binding IsPostMemoDialogOpen}" Classes="dialogSurface" Width="500" VerticalAlignment="Center" HorizontalAlignment="Center" Padding="16">
                 <StackPanel Spacing="10">
                     <Grid ColumnDefinitions="Auto,*,Auto">
                         <Image Source="avares://Meshwork.Client.Avalonia/Assets/stock_icons/mail-message-new_24.png" Width="24" Height="24" Margin="0,0,10,0" />
-                        <TextBlock Grid.Column="1" Text="Post Memo" FontSize="15" FontWeight="Bold" VerticalAlignment="Center" />
+                        <TextBlock Grid.Column="1" Text="{Binding MemoDialogTitle}" FontSize="15" FontWeight="Bold" VerticalAlignment="Center" />
                         <Button Grid.Column="2" Content="✕" Padding="6,2" Background="Transparent" BorderThickness="0" Command="{Binding CloseAllDialogsCommand}" />
                     </Grid>
                     <TextBox PlaceholderText="Subject" Text="{Binding NewMemoSubject}" />
                     <TextBox PlaceholderText="Write memo text (signed automatically with your Ed25519 key)…" Text="{Binding NewMemoText}" AcceptsReturn="True" TextWrapping="Wrap" Height="150" VerticalContentAlignment="Top" />
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
                         <Button Content="Cancel" Padding="12,5" Command="{Binding CloseAllDialogsCommand}" />
-                        <Button Content="Post Signed Memo" Padding="14,5" Command="{Binding PostMemoCommand}" />
+                        <Button Content="{Binding MemoDialogSubmitLabel}" Padding="14,5" Command="{Binding PostMemoCommand}" />
                     </StackPanel>
                 </StackPanel>
             </Border>
 
             <!-- Join Chatroom Dialog -->
-            <Border IsVisible="{Binding IsJoinChatDialogOpen}" Classes="dialogSurface" Width="400" VerticalAlignment="Center" HorizontalAlignment="Center" Padding="16">
+            <Border IsVisible="{Binding IsJoinChatDialogOpen}" Classes="dialogSurface" Width="410" VerticalAlignment="Center" HorizontalAlignment="Center" Padding="16">
                 <StackPanel Spacing="10">
                     <Grid ColumnDefinitions="Auto,*,Auto">
                         <Image Source="avares://Meshwork.Client.Avalonia/Assets/stock_icons/internet-group-chat_24.png" Width="24" Height="24" Margin="0,0,10,0" />
                         <TextBlock Grid.Column="1" Text="Join Chatroom" FontSize="15" FontWeight="Bold" VerticalAlignment="Center" />
                         <Button Grid.Column="2" Content="✕" Padding="6,2" Background="Transparent" BorderThickness="0" Command="{Binding CloseAllDialogsCommand}" />
                     </Grid>
+                    <StackPanel Orientation="Horizontal" Spacing="8" IsVisible="{Binding HasMultipleNetworks}">
+                        <TextBlock Text="Network:" FontSize="12" VerticalAlignment="Center" />
+                        <ComboBox ItemsSource="{Binding Networks}" SelectedItem="{Binding SelectedNetwork, Mode=TwoWay}" MinWidth="180">
+                            <ComboBox.ItemTemplate>
+                                <DataTemplate x:DataType="core:Network">
+                                    <TextBlock Text="{Binding NetworkName}" />
+                                </DataTemplate>
+                            </ComboBox.ItemTemplate>
+                        </ComboBox>
+                    </StackPanel>
                     <TextBox PlaceholderText="Room name (e.g. #lobby)" Text="{Binding JoinRoomName}" />
                     <TextBox PlaceholderText="Optional room password" PasswordChar="•" Text="{Binding JoinRoomPassword}" />
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
@@ -975,8 +1116,266 @@
                 </StackPanel>
             </Border>
 
+            <!-- Invite Friend to Chatroom Dialog -->
+            <Border IsVisible="{Binding IsInviteToChatDialogOpen}" Classes="dialogSurface" Width="430" VerticalAlignment="Center" HorizontalAlignment="Center" Padding="16">
+                <StackPanel Spacing="10">
+                    <Grid ColumnDefinitions="Auto,*,Auto">
+                        <Image Source="avares://Meshwork.Client.Avalonia/Assets/stock_icons/internet-group-chat_24.png" Width="24" Height="24" Margin="0,0,10,0" />
+                        <TextBlock Grid.Column="1" Text="Invite Friend to Chatroom" FontSize="15" FontWeight="Bold" VerticalAlignment="Center" />
+                        <Button Grid.Column="2" Content="✕" Padding="6,2" Background="Transparent" BorderThickness="0" Command="{Binding CloseAllDialogsCommand}" />
+                    </Grid>
+                    <TextBlock Text="Choose an online friend to invite:" FontSize="12" />
+                    <ComboBox ItemsSource="{Binding InvitablePeers}" SelectedItem="{Binding InviteChatTargetPeer, Mode=TwoWay}" HorizontalAlignment="Stretch">
+                        <ComboBox.ItemTemplate>
+                            <DataTemplate x:DataType="vm:PeerSummaryItem">
+                                <TextBlock Text="{Binding NickName}" />
+                            </DataTemplate>
+                        </ComboBox.ItemTemplate>
+                    </ComboBox>
+                    <TextBox PlaceholderText="Invitation message" Text="{Binding InviteChatMessageInput}" />
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+                        <Button Content="Cancel" Padding="12,5" Command="{Binding CloseAllDialogsCommand}" />
+                        <Button Content="Send Invitation" Padding="14,5" Command="{Binding SendChatInvitationCommand}" />
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+
+            <!-- Incoming Chatroom Invitation Dialog -->
+            <Border IsVisible="{Binding IsChatInviteDialogOpen}" Classes="dialogSurface" Width="450" VerticalAlignment="Center" HorizontalAlignment="Center" Padding="16">
+                <StackPanel Spacing="10">
+                    <Grid ColumnDefinitions="Auto,*,Auto">
+                        <Image Source="avares://Meshwork.Client.Avalonia/Assets/stock_icons/internet-group-chat_24.png" Width="24" Height="24" Margin="0,0,10,0" />
+                        <TextBlock Grid.Column="1" Text="Chatroom Invitation" FontSize="15" FontWeight="Bold" VerticalAlignment="Center" />
+                        <Button Grid.Column="2" Content="✕" Padding="6,2" Background="Transparent" BorderThickness="0" Command="{Binding DeclineChatInviteCommand}" />
+                    </Grid>
+                    <TextBlock TextWrapping="Wrap" FontSize="13">
+                        <Run Text="{Binding ActiveChatInvite.InviterNick, FallbackValue=''}" FontWeight="Bold" />
+                        <Run Text=" invited you to join " />
+                        <Run Text="{Binding ActiveChatInvite.RoomName, FallbackValue=''}" FontWeight="Bold" />
+                        <Run Text=" on " />
+                        <Run Text="{Binding ActiveChatInvite.NetworkName, FallbackValue=''}" FontWeight="SemiBold" />
+                        <Run Text="." />
+                    </TextBlock>
+                    <Border Background="#F5F5F5" BorderBrush="#DCDCDC" BorderThickness="1" CornerRadius="4" Padding="10">
+                        <TextBlock Text="{Binding ActiveChatInvite.Message, FallbackValue=''}" TextWrapping="Wrap" FontSize="12.5" />
+                    </Border>
+                    <TextBox PlaceholderText="Room password (if required)" PasswordChar="•"
+                             Text="{Binding AcceptChatInvitePassword}"
+                             IsVisible="{Binding ActiveChatInvite.HasPassword, FallbackValue=False}" />
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+                        <Button Content="Decline" Padding="12,5" Command="{Binding DeclineChatInviteCommand}" />
+                        <Button Content="Accept &amp; Join" Padding="14,5" Command="{Binding AcceptChatInviteCommand}" />
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+
+            <!-- Incoming Public Key Approval Dialog (Classic AcceptKeyDialog) -->
+            <Border IsVisible="{Binding IsAcceptKeyDialogOpen}" Classes="dialogSurface" Width="500" VerticalAlignment="Center" HorizontalAlignment="Center" Padding="16">
+                <StackPanel Spacing="10">
+                    <Grid ColumnDefinitions="Auto,*,Auto">
+                        <Image Source="avares://Meshwork.Client.Avalonia/Assets/stock_icons/connect_24.png" Width="24" Height="24" Margin="0,0,10,0" />
+                        <TextBlock Grid.Column="1" Text="Incoming Public Key" FontSize="15" FontWeight="Bold" VerticalAlignment="Center" />
+                        <Button Grid.Column="2" Content="✕" Padding="6,2" Background="Transparent" BorderThickness="0" Command="{Binding DeclineIncomingKeyCommand}" />
+                    </Grid>
+                    <TextBlock TextWrapping="Wrap" FontSize="12.5">
+                        <Run Text="Peer " />
+                        <Run Text="{Binding ActiveIncomingKey.NickName, FallbackValue=''}" FontWeight="Bold" />
+                        <Run Text=" on network " />
+                        <Run Text="{Binding ActiveIncomingKey.NetworkName, FallbackValue=''}" FontWeight="SemiBold" />
+                        <Run Text=" presented their Ed25519 public key. Verify this fingerprint with your friend before trusting:" />
+                    </TextBlock>
+                    <TextBox Text="{Binding ActiveIncomingKey.NodeId, FallbackValue=''}" IsReadOnly="True" FontFamily="monospace" FontSize="11.5" />
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+                        <Button Content="Decline" Padding="12,5" Command="{Binding DeclineIncomingKeyCommand}" />
+                        <Button Content="Trust Public Key" Padding="14,5" Command="{Binding AcceptIncomingKeyCommand}" />
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+
+            <!-- User Info Dialog (Classic UserInfoDialog) -->
+            <Border IsVisible="{Binding IsUserInfoDialogOpen}" Classes="dialogSurface" Width="540" VerticalAlignment="Center" HorizontalAlignment="Center" Padding="16">
+                <StackPanel Spacing="12">
+                    <Grid ColumnDefinitions="Auto,*,Auto">
+                        <Panel Width="48" Height="48" Margin="0,0,12,0">
+                            <Image Source="avares://Meshwork.Client.Avalonia/Assets/avatar-generic-medium.png" Width="48" Height="48" IsVisible="{Binding !InspectedUser.HasCustomAvatar, FallbackValue=True}" />
+                            <Image Source="{Binding InspectedUser.AvatarBitmap}" Width="48" Height="48" Stretch="UniformToFill" IsVisible="{Binding InspectedUser.HasCustomAvatar, FallbackValue=False}" />
+                        </Panel>
+                        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                            <TextBlock Text="{Binding InspectedUser.NickName, FallbackValue=''}" FontSize="16" FontWeight="Bold" />
+                            <TextBlock Text="{Binding InspectedUser.StatusText, FallbackValue=''}" Classes="muted" />
+                        </StackPanel>
+                        <Button Grid.Column="2" Content="✕" Padding="6,2" Background="Transparent" BorderThickness="0" VerticalAlignment="Top" Command="{Binding CloseAllDialogsCommand}" />
+                    </Grid>
+
+                    <Grid ColumnDefinitions="130,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto">
+                        <TextBlock Grid.Row="0" Grid.Column="0" Text="Network:" FontWeight="SemiBold" Margin="0,0,8,5" />
+                        <TextBlock Grid.Row="0" Grid.Column="1" Text="{Binding InspectedUser.NetworkName, FallbackValue=''}" Margin="0,0,0,5" />
+                        <TextBlock Grid.Row="1" Grid.Column="0" Text="Real Name:" FontWeight="SemiBold" Margin="0,0,8,5" />
+                        <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding InspectedUser.RealName, FallbackValue=''}" Margin="0,0,0,5" />
+                        <TextBlock Grid.Row="2" Grid.Column="0" Text="Email:" FontWeight="SemiBold" Margin="0,0,8,5" />
+                        <TextBlock Grid.Row="2" Grid.Column="1" Text="{Binding InspectedUser.Email, FallbackValue=''}" Margin="0,0,0,5" />
+                        <TextBlock Grid.Row="3" Grid.Column="0" Text="Security:" FontWeight="SemiBold" Margin="0,0,8,5" />
+                        <TextBlock Grid.Row="3" Grid.Column="1" Text="{Binding InspectedUser.VerificationText, FallbackValue=''}" Margin="0,0,0,5" />
+                        <TextBlock Grid.Row="4" Grid.Column="0" Text="Client:" FontWeight="SemiBold" Margin="0,0,8,5" />
+                        <TextBlock Grid.Row="4" Grid.Column="1" Text="{Binding InspectedUser.ClientText, FallbackValue=''}" Margin="0,0,0,5" />
+                        <TextBlock Grid.Row="5" Grid.Column="0" Text="Operating System:" FontWeight="SemiBold" Margin="0,0,8,5" />
+                        <TextBlock Grid.Row="5" Grid.Column="1" Text="{Binding InspectedUser.OperatingSystemText, FallbackValue=''}" TextWrapping="Wrap" Margin="0,0,0,5" />
+                        <TextBlock Grid.Row="6" Grid.Column="0" Text="Shared Files:" FontWeight="SemiBold" Margin="0,0,8,5" />
+                        <TextBlock Grid.Row="6" Grid.Column="1" Text="{Binding InspectedUser.SharedSummary, FallbackValue=''}" Margin="0,0,0,5" />
+                        <TextBlock Grid.Row="7" Grid.Column="0" Text="Best Route:" FontWeight="SemiBold" Margin="0,0,8,5" />
+                        <TextBlock Grid.Row="7" Grid.Column="1" Text="{Binding InspectedUser.RouteSummary, FallbackValue=''}" TextWrapping="Wrap" Margin="0,0,0,5" />
+                        <TextBlock Grid.Row="8" Grid.Column="0" Text="Endpoints:" FontWeight="SemiBold" Margin="0,0,8,5" />
+                        <TextBlock Grid.Row="8" Grid.Column="1" Text="{Binding InspectedUser.DestinationsText, FallbackValue=''}" TextWrapping="Wrap" Margin="0,0,0,5" />
+                    </Grid>
+
+                    <StackPanel Spacing="4">
+                        <TextBlock Text="Ed25519 NodeID / Fingerprint:" FontWeight="SemiBold" FontSize="11.5" />
+                        <TextBox Text="{Binding InspectedUser.NodeId, FallbackValue=''}" IsReadOnly="True" FontFamily="monospace" FontSize="11" />
+                    </StackPanel>
+
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+                        <Button Content="Message" Padding="10,4" Command="{Binding OpenDirectMessageCommand}" IsEnabled="{Binding CanMessageSelectedPeer}" />
+                        <Button Content="Browse Files" Padding="10,4" Command="{Binding BrowseSelectedPeerCommand}" />
+                        <Button Content="Connect" Padding="10,4" Command="{Binding ConnectSelectedPeerCommand}" IsEnabled="{Binding CanConnectSelectedPeer}" />
+                        <Button Content="Close" Padding="14,4" Command="{Binding CloseAllDialogsCommand}" />
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+
+            <!-- File Properties Dialog (Classic FilePropertiesWindow) -->
+            <Border IsVisible="{Binding IsFilePropertiesDialogOpen}" Classes="dialogSurface" Width="540" VerticalAlignment="Center" HorizontalAlignment="Center" Padding="16">
+                <StackPanel Spacing="10">
+                    <Grid ColumnDefinitions="Auto,*,Auto">
+                        <Image Source="avares://Meshwork.Client.Avalonia/Assets/stock_icons/text-x-generic_16.png" Width="20" Height="20" Margin="0,0,10,0" />
+                        <TextBlock Grid.Column="1" Text="File Properties" FontSize="15" FontWeight="Bold" VerticalAlignment="Center" />
+                        <Button Grid.Column="2" Content="✕" Padding="6,2" Background="Transparent" BorderThickness="0" Command="{Binding CloseAllDialogsCommand}" />
+                    </Grid>
+
+                    <Grid ColumnDefinitions="120,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto">
+                        <TextBlock Grid.Row="0" Grid.Column="0" Text="Name:" FontWeight="SemiBold" Margin="0,0,8,5" />
+                        <TextBlock Grid.Row="0" Grid.Column="1" Text="{Binding InspectedFile.Name, FallbackValue=''}" TextWrapping="Wrap" Margin="0,0,0,5" />
+                        <TextBlock Grid.Row="1" Grid.Column="0" Text="Virtual Path:" FontWeight="SemiBold" Margin="0,0,8,5" />
+                        <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding InspectedFile.FullPath, FallbackValue=''}" TextWrapping="Wrap" Margin="0,0,0,5" />
+                        <TextBlock Grid.Row="2" Grid.Column="0" Text="Size:" FontWeight="SemiBold" Margin="0,0,8,5" />
+                        <TextBlock Grid.Row="2" Grid.Column="1" Margin="0,0,0,5">
+                            <Run Text="{Binding InspectedFile.SizeText, FallbackValue=''}" />
+                            <Run Text=" (" /><Run Text="{Binding InspectedFile.ExactBytesText, FallbackValue=''}" /><Run Text=")" />
+                        </TextBlock>
+                        <TextBlock Grid.Row="3" Grid.Column="0" Text="File Type:" FontWeight="SemiBold" Margin="0,0,8,5" />
+                        <TextBlock Grid.Row="3" Grid.Column="1" Text="{Binding InspectedFile.FileTypeText, FallbackValue=''}" Margin="0,0,0,5" />
+                        <TextBlock Grid.Row="4" Grid.Column="0" Text="Source:" FontWeight="SemiBold" Margin="0,0,8,5" />
+                        <TextBlock Grid.Row="4" Grid.Column="1" Text="{Binding InspectedFile.SourceText, FallbackValue=''}" Margin="0,0,0,5" />
+                        <TextBlock Grid.Row="5" Grid.Column="0" Text="Pieces:" FontWeight="SemiBold" Margin="0,0,8,5" />
+                        <TextBlock Grid.Row="5" Grid.Column="1" Text="{Binding InspectedFile.PieceInfoText, FallbackValue=''}" Margin="0,0,0,5" />
+                        <TextBlock Grid.Row="6" Grid.Column="0" Text="SHA-256 Hash:" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,8,5" />
+                        <TextBox Grid.Row="6" Grid.Column="1" Text="{Binding InspectedFile.InfoHash, FallbackValue=''}" IsReadOnly="True" FontFamily="monospace" FontSize="11" Margin="0,0,0,5" />
+                        <TextBlock Grid.Row="7" Grid.Column="0" Text="SHA-1 Hash:" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,8,0" />
+                        <TextBox Grid.Row="7" Grid.Column="1" Text="{Binding InspectedFile.Sha1, FallbackValue=''}" IsReadOnly="True" FontFamily="monospace" FontSize="11" />
+                    </Grid>
+
+                    <StackPanel Spacing="4" IsVisible="{Binding InspectedFile.HasMetadata, FallbackValue=False}">
+                        <TextBlock Text="Metadata" FontWeight="SemiBold" FontSize="12" />
+                        <DataGrid x:CompileBindings="False" ItemsSource="{Binding InspectedFile.MetadataEntries}" Height="100" AutoGenerateColumns="False" IsReadOnly="True">
+                            <DataGrid.Columns>
+                                <DataGridTextColumn Header="Property" Binding="{Binding Key}" Width="140" />
+                                <DataGridTextColumn Header="Value" Binding="{Binding Value}" Width="*" />
+                            </DataGrid.Columns>
+                        </DataGrid>
+                    </StackPanel>
+
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                        <Button Content="Close" Padding="14,5" Command="{Binding CloseAllDialogsCommand}" />
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+
+            <!-- Transfer Details Dialog (Per-Peer Swarm Breakdown) -->
+            <Border IsVisible="{Binding IsTransferDetailsDialogOpen}" Classes="dialogSurface" Width="620" VerticalAlignment="Center" HorizontalAlignment="Center" Padding="16">
+                <StackPanel Spacing="10">
+                    <Grid ColumnDefinitions="Auto,*,Auto">
+                        <Image Source="avares://Meshwork.Client.Avalonia/Assets/stock_icons/go-down_16.png" Width="20" Height="20" Margin="0,0,10,0" />
+                        <TextBlock Grid.Column="1" Text="Transfer Details" FontSize="15" FontWeight="Bold" VerticalAlignment="Center" />
+                        <Button Grid.Column="2" Content="✕" Padding="6,2" Background="Transparent" BorderThickness="0" Command="{Binding CloseAllDialogsCommand}" />
+                    </Grid>
+
+                    <Grid ColumnDefinitions="115,*" RowDefinitions="Auto,Auto,Auto,Auto">
+                        <TextBlock Grid.Row="0" Grid.Column="0" Text="File:" FontWeight="SemiBold" Margin="0,0,8,4" />
+                        <TextBlock Grid.Row="0" Grid.Column="1" Text="{Binding SelectedTransfer.FileName, FallbackValue=''}" Margin="0,0,0,4" />
+                        <TextBlock Grid.Row="1" Grid.Column="0" Text="Status:" FontWeight="SemiBold" Margin="0,0,8,4" />
+                        <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding SelectedTransfer.Status, FallbackValue=''}" Margin="0,0,0,4" />
+                        <TextBlock Grid.Row="2" Grid.Column="0" Text="InfoHash:" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,8,4" />
+                        <TextBox Grid.Row="2" Grid.Column="1" Text="{Binding SelectedTransfer.InfoHash, FallbackValue=''}" IsReadOnly="True" FontFamily="monospace" FontSize="11" Margin="0,0,0,4" />
+                        <TextBlock Grid.Row="3" Grid.Column="0" Text="Local Path:" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,8,0" />
+                        <TextBox Grid.Row="3" Grid.Column="1" Text="{Binding SelectedTransfer.CompletedFilePath, FallbackValue=''}" IsReadOnly="True" FontSize="11.5" />
+                    </Grid>
+
+                    <TextBlock Text="Swarm Peers:" FontWeight="SemiBold" FontSize="12" />
+                    <DataGrid x:CompileBindings="False"
+                              ItemsSource="{Binding SelectedTransfer.PeerRows}"
+                              Height="160"
+                              AutoGenerateColumns="False"
+                              IsReadOnly="True"
+                              GridLinesVisibility="Horizontal">
+                        <DataGrid.Columns>
+                            <DataGridTextColumn Header="Peer" Binding="{Binding PeerNick}" Width="120" />
+                            <DataGridTextColumn Header="Network" Binding="{Binding NetworkName}" Width="105" />
+                            <DataGridTextColumn Header="Status" Binding="{Binding StatusText}" Width="95" />
+                            <DataGridTextColumn Header="Progress" Binding="{Binding ProgressText}" Width="75" />
+                            <DataGridTextColumn Header="Down" Binding="{Binding DownSpeedText}" Width="85" />
+                            <DataGridTextColumn Header="Up" Binding="{Binding UpSpeedText}" Width="85" />
+                        </DataGrid.Columns>
+                    </DataGrid>
+
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+                        <Button Content="Open File" Padding="10,4" IsVisible="{Binding IsDesktopPlatform}" IsEnabled="{Binding CanOpenSelectedTransferFile}" Command="{Binding OpenCompletedTransferFileCommand}" />
+                        <Button Content="Open Folder" Padding="10,4" IsVisible="{Binding IsDesktopPlatform}" Command="{Binding OpenCompletedTransferFolderCommand}" />
+                        <Button Content="Close" Padding="14,4" Command="{Binding CloseAllDialogsCommand}" />
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+
+            <!-- Indexing & Hashing Status Dialog -->
+            <Border IsVisible="{Binding IsIndexingStatusDialogOpen}" Classes="dialogSurface" Width="470" VerticalAlignment="Center" HorizontalAlignment="Center" Padding="16">
+                <StackPanel Spacing="10">
+                    <Grid ColumnDefinitions="Auto,*,Auto">
+                        <Image Source="avares://Meshwork.Client.Avalonia/Assets/stock_icons/folder_24.png" Width="22" Height="22" Margin="0,0,10,0" />
+                        <TextBlock Grid.Column="1" Text="Share Indexing &amp; Hashing Status" FontSize="15" FontWeight="Bold" VerticalAlignment="Center" />
+                        <Button Grid.Column="2" Content="✕" Padding="6,2" Background="Transparent" BorderThickness="0" Command="{Binding CloseAllDialogsCommand}" />
+                    </Grid>
+                    <TextBlock Text="{Binding IndexingStatusText}" FontSize="13" FontWeight="SemiBold" />
+                    <ProgressBar IsIndeterminate="{Binding IsIndexingOrHashing}" Value="100" Height="14" />
+                    <TextBlock Text="{Binding IndexingCurrentFile}" Classes="muted" TextTrimming="CharacterEllipsis" />
+                    <TextBlock Text="{Binding HashingFilesRemaining, StringFormat='Files queued for SHA-256 piece hashing: {0}'}" FontSize="12" />
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+                        <Button Content="Rescan Shares Now" Padding="10,4" Command="{Binding RescanSharesCommand}" />
+                        <Button Content="Close" Padding="14,4" Command="{Binding CloseAllDialogsCommand}" />
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+
+            <!-- Startup Problems Dialog -->
+            <Border IsVisible="{Binding IsStartupProblemsDialogOpen}" Classes="dialogSurface" Width="520" VerticalAlignment="Center" HorizontalAlignment="Center" Padding="16">
+                <StackPanel Spacing="10">
+                    <Grid ColumnDefinitions="*,Auto">
+                        <TextBlock Text="Startup Warnings" FontSize="15" FontWeight="Bold" VerticalAlignment="Center" />
+                        <Button Grid.Column="1" Content="✕" Padding="6,2" Background="Transparent" BorderThickness="0" Command="{Binding CloseAllDialogsCommand}" />
+                    </Grid>
+                    <TextBlock Text="One or more network listeners could not start. Check your TCP listen port in Preferences or firewall settings:" TextWrapping="Wrap" FontSize="12" />
+                    <DataGrid x:CompileBindings="False" ItemsSource="{Binding StartupProblems}" Height="150" AutoGenerateColumns="False" IsReadOnly="True">
+                        <DataGrid.Columns>
+                            <DataGridTextColumn Header="Component" Binding="{Binding Component}" Width="160" />
+                            <DataGridTextColumn Header="Error" Binding="{Binding ErrorMessage}" Width="*" />
+                        </DataGrid.Columns>
+                    </DataGrid>
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+                        <Button Content="Open Preferences…" Padding="10,4" Command="{Binding OpenPreferencesDialogCommand}" />
+                        <Button Content="Close" Padding="14,4" Command="{Binding CloseAllDialogsCommand}" />
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+
             <!-- Preferences Dialog -->
-            <Border IsVisible="{Binding IsPreferencesDialogOpen}" Classes="dialogSurface" Width="580" VerticalAlignment="Center" HorizontalAlignment="Center" Padding="16">
+            <Border IsVisible="{Binding IsPreferencesDialogOpen}" Classes="dialogSurface" Width="640" VerticalAlignment="Center" HorizontalAlignment="Center" Padding="16">
                 <StackPanel Spacing="12">
                     <Grid ColumnDefinitions="Auto,*,Auto">
                         <Image Source="avares://Meshwork.Client.Avalonia/Assets/stock_icons/gtk-preferences_24.png" Width="24" Height="24" Margin="0,0,10,0" />
@@ -986,16 +1385,58 @@
 
                     <TabControl Padding="8">
                         <TabItem Header="Profile">
-                            <Grid ColumnDefinitions="130,*" RowDefinitions="Auto,Auto,Auto,Auto" Margin="0,6,0,0">
-                                <TextBlock Grid.Row="0" Grid.Column="0" Text="Nickname:" VerticalAlignment="Center" Margin="0,0,8,8" />
-                                <TextBox Grid.Row="0" Grid.Column="1" Text="{Binding SettingsNickName}" Margin="0,0,0,8" />
-                                <TextBlock Grid.Row="1" Grid.Column="0" Text="Real Name:" VerticalAlignment="Center" Margin="0,0,8,8" />
-                                <TextBox Grid.Row="1" Grid.Column="1" Text="{Binding SettingsRealName}" Margin="0,0,0,8" />
-                                <TextBlock Grid.Row="2" Grid.Column="0" Text="Email:" VerticalAlignment="Center" Margin="0,0,8,8" />
-                                <TextBox Grid.Row="2" Grid.Column="1" Text="{Binding SettingsEmail}" Margin="0,0,0,8" />
-                                <TextBlock Grid.Row="3" Grid.Column="0" Text="Ed25519 NodeID:" VerticalAlignment="Center" Margin="0,0,8,0" />
-                                <TextBox Grid.Row="3" Grid.Column="1" Text="{Binding LocalNodeId}" IsReadOnly="True" FontFamily="monospace" FontSize="11" />
-                            </Grid>
+                            <StackPanel Spacing="10" Margin="0,6,0,0">
+                                <StackPanel Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
+                                    <Border BorderBrush="#BDBDBD" BorderThickness="1" CornerRadius="4" Width="54" Height="54" Background="#FAFAFA">
+                                        <Panel>
+                                            <Image Source="avares://Meshwork.Client.Avalonia/Assets/avatar-generic-medium.png" Width="48" Height="48" IsVisible="{Binding !HasLocalAvatar}" />
+                                            <Image Source="{Binding LocalAvatarBitmap}" Width="52" Height="52" Stretch="UniformToFill" IsVisible="{Binding HasLocalAvatar}" />
+                                        </Panel>
+                                    </Border>
+                                    <StackPanel VerticalAlignment="Center" Spacing="4">
+                                        <TextBlock Text="Avatar" FontWeight="SemiBold" FontSize="12" />
+                                        <StackPanel Orientation="Horizontal" Spacing="6">
+                                            <Button Content="Choose Avatar…" Padding="10,4" Click="OnChooseAvatarClick" />
+                                            <Button Content="Clear" Padding="10,4" Command="{Binding ClearLocalAvatarCommand}" IsEnabled="{Binding HasLocalAvatar}" />
+                                        </StackPanel>
+                                    </StackPanel>
+                                </StackPanel>
+
+                                <Grid ColumnDefinitions="130,*" RowDefinitions="Auto,Auto,Auto">
+                                    <TextBlock Grid.Row="0" Grid.Column="0" Text="Nickname:" VerticalAlignment="Center" Margin="0,0,8,8" />
+                                    <TextBox Grid.Row="0" Grid.Column="1" Text="{Binding SettingsNickName}" Margin="0,0,0,8" />
+                                    <TextBlock Grid.Row="1" Grid.Column="0" Text="Real Name:" VerticalAlignment="Center" Margin="0,0,8,8" />
+                                    <TextBox Grid.Row="1" Grid.Column="1" Text="{Binding SettingsRealName}" Margin="0,0,0,8" />
+                                    <TextBlock Grid.Row="2" Grid.Column="0" Text="Email:" VerticalAlignment="Center" Margin="0,0,8,0" />
+                                    <TextBox Grid.Row="2" Grid.Column="1" Text="{Binding SettingsEmail}" />
+                                </Grid>
+                            </StackPanel>
+                        </TabItem>
+
+                        <TabItem Header="Networks">
+                            <StackPanel Spacing="8" Margin="0,6,0,0">
+                                <TextBlock Text="Connect to multiple private Meshwork networks simultaneously:" FontSize="12" />
+                                <Grid ColumnDefinitions="*,Auto,Auto">
+                                    <TextBox Grid.Column="0" PlaceholderText="New network name (e.g. Family, Work, Friends)" Text="{Binding NewNetworkNameInput}" Margin="0,0,6,0" />
+                                    <Button Grid.Column="1" Content="Join Network" Padding="10,4" Margin="0,0,6,0" Command="{Binding AddNetworkCommand}" />
+                                    <Button Grid.Column="2" Content="Remove Selected" Padding="10,4" Command="{Binding RemoveSelectedNetworkCommand}" />
+                                </Grid>
+                                <ListBox ItemsSource="{Binding NetworkItems}" SelectedItem="{Binding SelectedNetworkItem, Mode=TwoWay}"
+                                         Height="120" Background="#FFFFFF" BorderBrush="#C4C4C4" BorderThickness="1">
+                                    <ListBox.ItemTemplate>
+                                        <DataTemplate x:DataType="vm:NetworkListItemViewModel">
+                                            <Grid ColumnDefinitions="*,Auto" Margin="2,2">
+                                                <TextBlock Text="{Binding NetworkName}" FontWeight="SemiBold" />
+                                                <TextBlock Grid.Column="1" Text="{Binding SummaryText}" Classes="muted" />
+                                            </Grid>
+                                        </DataTemplate>
+                                    </ListBox.ItemTemplate>
+                                </ListBox>
+                                <Grid ColumnDefinitions="150,*">
+                                    <TextBlock Grid.Column="0" Text="Rename Active Network:" VerticalAlignment="Center" Margin="0,0,8,0" />
+                                    <TextBox Grid.Column="1" Text="{Binding SettingsNetworkName}" />
+                                </Grid>
+                            </StackPanel>
                         </TabItem>
 
                         <TabItem Header="File Sharing">
@@ -1017,19 +1458,51 @@
                                     <Button Grid.Column="3" Content="Remove" Padding="8,4" Margin="0,0,4,0" Command="{Binding RemoveSelectedSharedFolderCommand}" />
                                     <Button Grid.Column="4" Content="Rescan" Padding="8,4" Command="{Binding RescanSharesCommand}" />
                                 </Grid>
-                                <ListBox ItemsSource="{Binding SharedFolders}" SelectedItem="{Binding SelectedSharedFolder, Mode=TwoWay}" Height="100" Background="#FFFFFF" BorderBrush="#C4C4C4" BorderThickness="1" />
+                                <ListBox ItemsSource="{Binding SharedFolders}" SelectedItem="{Binding SelectedSharedFolder, Mode=TwoWay}" Height="82" Background="#FFFFFF" BorderBrush="#C4C4C4" BorderThickness="1" />
+                                <Grid ColumnDefinitions="Auto,Auto,20,Auto,Auto" Margin="0,2,0,0">
+                                    <CheckBox Grid.Column="0" Content="Limit Download (KB/s):" IsChecked="{Binding SettingsEnableDownloadLimit, Mode=TwoWay}" VerticalAlignment="Center" Margin="0,0,6,0" FontSize="12" />
+                                    <NumericUpDown Grid.Column="1" Value="{Binding SettingsDownloadLimitKb}" Minimum="1" Maximum="1000000" FormatString="0" Width="100" IsEnabled="{Binding SettingsEnableDownloadLimit}" />
+                                    <CheckBox Grid.Column="3" Content="Limit Upload (KB/s):" IsChecked="{Binding SettingsEnableUploadLimit, Mode=TwoWay}" VerticalAlignment="Center" Margin="0,0,6,0" FontSize="12" />
+                                    <NumericUpDown Grid.Column="4" Value="{Binding SettingsUploadLimitKb}" Minimum="1" Maximum="1000000" FormatString="0" Width="100" IsEnabled="{Binding SettingsEnableUploadLimit}" />
+                                </Grid>
                             </StackPanel>
                         </TabItem>
 
-                        <TabItem Header="Network">
-                            <Grid ColumnDefinitions="130,*" RowDefinitions="Auto,Auto,Auto" Margin="0,6,0,0">
-                                <TextBlock Grid.Row="0" Grid.Column="0" Text="Network Name:" VerticalAlignment="Center" Margin="0,0,8,8" />
-                                <TextBox Grid.Row="0" Grid.Column="1" Text="{Binding SettingsNetworkName}" Margin="0,0,0,8" />
-                                <TextBlock Grid.Row="1" Grid.Column="0" Text="TCP Listen Port:" VerticalAlignment="Center" Margin="0,0,8,8" />
-                                <NumericUpDown Grid.Row="1" Grid.Column="1" Value="{Binding SettingsTcpPort}" Minimum="0" Maximum="65535" FormatString="0" HorizontalAlignment="Left" Width="130" Margin="0,0,0,8" />
-                                <TextBlock Grid.Row="2" Grid.Column="0" Text="STUN Server:" VerticalAlignment="Center" Margin="0,0,8,0" />
-                                <TextBox Grid.Row="2" Grid.Column="1" Text="{Binding SettingsStunServer}" />
+                        <TabItem Header="Ports &amp; Routing">
+                            <Grid ColumnDefinitions="155,*" RowDefinitions="Auto,Auto,Auto" Margin="0,6,0,0">
+                                <TextBlock Grid.Row="0" Grid.Column="0" Text="TCP Listen Port:" VerticalAlignment="Center" Margin="0,0,8,8" />
+                                <NumericUpDown Grid.Row="0" Grid.Column="1" Value="{Binding SettingsTcpPort}" Minimum="0" Maximum="65535" FormatString="0" HorizontalAlignment="Left" Width="130" Margin="0,0,0,8" />
+                                <TextBlock Grid.Row="1" Grid.Column="0" Text="STUN Server:" VerticalAlignment="Center" Margin="0,0,8,8" />
+                                <TextBox Grid.Row="1" Grid.Column="1" Text="{Binding SettingsStunServer}" Margin="0,0,0,8" />
+                                <TextBlock Grid.Row="2" Grid.Column="0" Text="Auto-Connect Peers:" VerticalAlignment="Center" Margin="0,0,8,0" />
+                                <NumericUpDown Grid.Row="2" Grid.Column="1" Value="{Binding SettingsAutoConnectCount}" Minimum="0" Maximum="50" FormatString="0" HorizontalAlignment="Left" Width="130" />
                             </Grid>
+                        </TabItem>
+
+                        <TabItem Header="Identity &amp; Keys">
+                            <StackPanel Spacing="8" Margin="0,6,0,0">
+                                <TextBlock Text="Ed25519 Public NodeID:" FontWeight="SemiBold" FontSize="12" />
+                                <TextBox Text="{Binding LocalNodeId}" IsReadOnly="True" FontFamily="monospace" FontSize="11" />
+
+                                <TextBlock Text="Private Key Backup (keep secret!):" FontWeight="SemiBold" FontSize="12" />
+                                <Grid ColumnDefinitions="*,Auto">
+                                    <TextBox Grid.Column="0" Text="{Binding CurrentPrivateKeyBase64}" IsReadOnly="True" PasswordChar="•" FontFamily="monospace" FontSize="11" Margin="0,0,6,0" />
+                                    <Button Grid.Column="1" Content="Copy Backup" Padding="10,4" Click="OnCopyPrivateKeyClick" />
+                                </Grid>
+
+                                <Border Height="1" Background="#D4D4D4" Margin="0,2" />
+
+                                <TextBlock Text="Import Private Key Backup (takes effect after restart):" FontWeight="SemiBold" FontSize="12" />
+                                <Grid ColumnDefinitions="*,Auto">
+                                    <TextBox Grid.Column="0" PlaceholderText="Base64 Ed25519 private key…" Text="{Binding ImportPrivateKeyInput}" Margin="0,0,6,0" />
+                                    <Button Grid.Column="1" Content="Import Key" Padding="10,4" Command="{Binding ImportPrivateKeyCommand}" />
+                                </Grid>
+
+                                <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,4,0,0">
+                                    <CheckBox Content="I understand regenerating changes my NodeID" IsChecked="{Binding ConfirmRegenerateKey, Mode=TwoWay}" FontSize="11.5" VerticalAlignment="Center" />
+                                    <Button Content="Regenerate Identity Key" Padding="10,4" Command="{Binding RegenerateIdentityKeyCommand}" />
+                                </StackPanel>
+                            </StackPanel>
                         </TabItem>
                     </TabControl>
 
@@ -1041,12 +1514,12 @@
             </Border>
 
             <!-- About Dialog -->
-            <Border IsVisible="{Binding IsAboutDialogOpen}" Classes="dialogSurface" Width="380" VerticalAlignment="Center" HorizontalAlignment="Center" Padding="20">
+            <Border IsVisible="{Binding IsAboutDialogOpen}" Classes="dialogSurface" Width="390" VerticalAlignment="Center" HorizontalAlignment="Center" Padding="20">
                 <StackPanel Spacing="10" HorizontalAlignment="Center">
                     <Image Source="avares://Meshwork.Client.Avalonia/Assets/meshwork.png" Width="64" Height="64" HorizontalAlignment="Center" />
                     <TextBlock Text="Meshwork 3.0" FontSize="17" FontWeight="Bold" HorizontalAlignment="Center" />
                     <TextBlock Text="Friend-to-Friend Authenticated Mesh Network" Classes="muted" HorizontalAlignment="Center" />
-                    <TextBlock Text="Ed25519 • X25519 • ChaCha20-Poly1305 • MessagePack+LZ4 • WebRTC/Trystero • Avalonia 11"
+                    <TextBlock Text="Ed25519 • X25519 • ChaCha20-Poly1305 • MessagePack+LZ4 • WebRTC/Trystero • Avalonia 12"
                                TextWrapping="Wrap" TextAlignment="Center" FontSize="11.5" Foreground="#555555" />
                     <Button Content="Close" Padding="18,5" HorizontalAlignment="Center" Command="{Binding CloseAllDialogsCommand}" />
                 </StackPanel>

@@ -20,7 +20,7 @@ namespace Meshwork.Backend.Feature.FileSearch
 
 	public class FileSearch
 	{
-	    private readonly Core.Core core;
+	    private Core.Core core;
 	    string name;
 		string query;
 		bool filtersEnabled;
@@ -34,6 +34,10 @@ namespace Meshwork.Backend.Feature.FileSearch
 		public event NewResultsEventHandler NewResults;
 		public event EventHandler ClearedResults;
 
+		public FileSearch () : this(null)
+		{
+		}
+
 		public FileSearch (Core.Core core)
 		{
 		    this.core = core;
@@ -43,7 +47,14 @@ namespace Meshwork.Backend.Feature.FileSearch
 			results = new List<SearchResult>();
 			allFileResults = new Dictionary<string, List<SearchResult>>();
 
-			id = new Random().Next();
+			id = Random.Shared.Next();
+		}
+
+		internal void AttachCore (Core.Core core)
+		{
+			if (core != null) {
+				this.core = core;
+			}
 		}
 
 		public string Name {

@@ -50,6 +50,7 @@ namespace Meshwork.Backend.Feature.FileSearch
 
 		public void AddFileSearch (FileSearch search)
 		{
+			search.AttachCore(core);
 			lock (fileSearches) {
 				fileSearches.Add(search);
 			}

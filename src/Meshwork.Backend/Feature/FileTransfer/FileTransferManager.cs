@@ -131,7 +131,24 @@ namespace Meshwork.Backend.Feature.FileTransfer
 
 		internal IFileTransfer GetTransfer(IFile file)
 		{
-			return GetTransfer(file.FullPath);
+			if (file == null) {
+				return null;
+			}
+			var byPath = GetTransfer(file.FullPath);
+			if (byPath != null) {
+				return byPath;
+			}
+			if (!(file is LocalFile) && !string.IsNullOrEmpty(file.InfoHash)) {
+				lock (syncLock) {
+					return transfers.Find(t =>
+						!(t.File is LocalFile) &&
+						t.Status != FileTransferStatus.Completed &&
+						t.Status != FileTransferStatus.Canceled &&
+						t.Status != FileTransferStatus.Error &&
+						string.Equals(t.File?.InfoHash, file.InfoHash, StringComparison.OrdinalIgnoreCase));
+				}
+			}
+			return null;
 		}
 
 		internal void HandleChunkRequest(Network network, Node requester, RequestFileChunkInfo info)

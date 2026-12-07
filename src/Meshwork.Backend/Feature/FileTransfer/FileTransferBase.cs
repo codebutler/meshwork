@@ -107,5 +107,7 @@ namespace Meshwork.Backend.Feature.FileTransfer
 			get;
 			set;
 		}
+
+		public virtual string CompletedFilePath => null;
 	}
 }

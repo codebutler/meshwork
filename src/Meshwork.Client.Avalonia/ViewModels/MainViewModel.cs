@@ -268,7 +268,13 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     public bool IsConnectionsSelected => SelectedSectionIndex == 6;
     public bool IsPacketInspectorSelected => SelectedSectionIndex == 7;
     public bool IsSettingsSelected => SelectedSectionIndex == 8;
-    public bool IsAnyDialogOpen => IsConnectDialogOpen || IsPostMemoDialogOpen || IsJoinChatDialogOpen || IsPreferencesDialogOpen || IsAboutDialogOpen;
+    public bool IsAnyDialogOpen =>
+        IsConnectDialogOpen ||
+        IsPostMemoDialogOpen ||
+        IsJoinChatDialogOpen ||
+        IsPreferencesDialogOpen ||
+        IsAboutDialogOpen ||
+        IsAnyParityDialogOpen;
     public bool HasActiveConversation => !IsShowingChatroomList && SelectedConversation != null;
 
     public bool HasSelectedPeer => (SelectedMapNode ?? SelectedPeer?.NodeRef) != null;
@@ -361,13 +367,14 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             settings.Networks.Add(new NetworkInfo { NetworkName = "Meshwork" });
         }
 
-        avatars = new AvaloniaAvatarManager();
+        avatars = new AvaloniaAvatarManager(settings.DataPath);
         var platform = new CrossPlatformService();
         var core = new Core(settings, platform)
         {
             AvatarManager = avatars
         };
         core.Start();
+        avatars.LoadLocalAvatar(core);
         return core;
     }
 
@@ -382,6 +389,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(IsConnectionsSelected));
         OnPropertyChanged(nameof(IsPacketInspectorSelected));
         OnPropertyChanged(nameof(IsSettingsSelected));
+        MarkConversationReadIfVisible(SelectedConversation);
     }
 
     partial void OnIsConnectDialogOpenChanged(bool value) => OnPropertyChanged(nameof(IsAnyDialogOpen));
@@ -394,6 +402,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     {
         UpdateActiveConversationTabFlags();
         OnPropertyChanged(nameof(HasActiveConversation));
+        OnPropertyChanged(nameof(CanInviteToActiveChat));
+        MarkConversationReadIfVisible(SelectedConversation);
     }
 
     partial void OnSelectedConversationChanged(ChatConversationItem? value)
@@ -401,9 +411,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         if (value != null)
         {
             IsShowingChatroomList = false;
+            MarkConversationReadIfVisible(value);
         }
         UpdateActiveConversationTabFlags();
         OnPropertyChanged(nameof(HasActiveConversation));
+        OnPropertyChanged(nameof(CanInviteToActiveChat));
     }
 
     private void UpdateActiveConversationTabFlags()
@@ -431,9 +443,16 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     partial void OnSelectedPeerChanged(PeerSummaryItem? value)
     {
-        if (value != null && !ReferenceEquals(SelectedMapNode, value.NodeRef))
+        if (value != null)
         {
-            SelectedMapNode = value.NodeRef;
+            if (value.NetworkRef != null && !ReferenceEquals(SelectedNetwork, value.NetworkRef))
+            {
+                SelectedNetwork = value.NetworkRef;
+            }
+            if (!ReferenceEquals(SelectedMapNode, value.NodeRef))
+            {
+                SelectedMapNode = value.NodeRef;
+            }
         }
         NotifyPeerActionStates();
     }
@@ -451,11 +470,17 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             return;
         }
 
+        if (value.Network != null && !ReferenceEquals(SelectedNetwork, value.Network))
+        {
+            SelectedNetwork = value.Network;
+        }
+
         var verified = value.Verified ? "Ed25519 Verified" : "Unverified";
         var routeSuffix = string.Empty;
-        if (SelectedNetwork != null && value != SelectedNetwork.LocalNode)
+        var nodeNet = value.Network ?? SelectedNetwork;
+        if (nodeNet != null && value != nodeNet.LocalNode)
         {
-            var route = SelectedNetwork.GetBestPath(value.NodeID);
+            var route = nodeNet.GetBestPath(value.NodeID);
             if (route != null)
             {
                 routeSuffix = $" • {route.HopCount} hop{(route.HopCount == 1 ? "" : "s")}";
@@ -476,6 +501,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     partial void OnSelectedNetworkChanged(Network? value)
     {
         RebuildNetworkScopedLists();
+        GenerateInvite();
+        if (value != null)
+        {
+            SettingsNetworkName = value.NetworkName;
+            SelectedNetworkItem = NetworkItems.FirstOrDefault(n => string.Equals(n.NetworkId, value.NetworkID, StringComparison.OrdinalIgnoreCase));
+        }
     }
 
     private void SubscribeCoreEvents()
@@ -488,6 +519,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         MeshCore.FileTransferManager.FileTransferRemoved += OnFileTransferRemoved;
         MeshCore.LanDiscovery.NearbyNodeDiscovered += OnNearbyNodeDiscovered;
         MeshCore.SignalingService.SignalingStatusChanged += OnSignalingStatusChanged;
+        SubscribeParityEvents();
 
         foreach (var net in MeshCore.Networks)
         {
@@ -516,6 +548,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         network.ConnectionDown += OnNetworkConnectionChanged;
         network.ReceivedKey += OnNetworkReceivedKey;
         network.ReceivedChatInvite += OnNetworkReceivedChatInvite;
+        network.ReceivedAvatar += OnNetworkReceivedAvatar;
         network.ReceivedNonCriticalError += OnNetworkNonCriticalError;
         network.ReceivedCriticalError += OnNetworkCriticalError;
     }
@@ -541,6 +574,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         network.ConnectionDown -= OnNetworkConnectionChanged;
         network.ReceivedKey -= OnNetworkReceivedKey;
         network.ReceivedChatInvite -= OnNetworkReceivedChatInvite;
+        network.ReceivedAvatar -= OnNetworkReceivedAvatar;
         network.ReceivedNonCriticalError -= OnNetworkNonCriticalError;
         network.ReceivedCriticalError -= OnNetworkCriticalError;
     }
@@ -560,6 +594,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
         SelectedNetwork ??= Networks.FirstOrDefault();
         LoadSettingsFields();
+        InitParityState();
         RebuildSignalingRelays();
         RebuildTransfers();
         GenerateInvite();
@@ -577,12 +612,19 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         SettingsDownloadDir = Settings.CompletedDownloadDir ?? string.Empty;
         SettingsIncompleteDir = Settings.IncompleteDownloadDir ?? string.Empty;
         SettingsStunServer = Settings.StunServer ?? SettingsBase.DefaultStunServer;
+        SettingsEnableDownloadLimit = Settings.EnableGlobalDownloadSpeedLimit;
+        SettingsDownloadLimitKb = Math.Max(1, Settings.GlobalDownloadSpeedLimit);
+        SettingsEnableUploadLimit = Settings.EnableGlobalUploadSpeedLimit;
+        SettingsUploadLimitKb = Math.Max(1, Settings.GlobalUploadSpeedLimit);
+        SettingsAutoConnectCount = Math.Max(0, Settings.AutoConnectCount);
+        OnPropertyChanged(nameof(CurrentPrivateKeyBase64));
 
         SharedFolders.Clear();
         foreach (var dir in Settings.SharedDirectories)
         {
             SharedFolders.Add(dir);
         }
+        RebuildNetworkItems();
     }
 
     private void RunOnUi(Action action)
@@ -610,6 +652,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             Networks.Add(network);
         }
         SelectedNetwork ??= network;
+        RebuildNetworkItems();
         RebuildNetworkScopedLists();
     });
 
@@ -621,12 +664,15 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         {
             SelectedNetwork = Networks.FirstOrDefault();
         }
+        RebuildNetworkItems();
         RebuildNetworkScopedLists();
     });
 
     private void OnNetworkUserChanged(Network network, Node node) => RunOnUi(() =>
     {
+        MaybeRequestPeerAvatar(network, node);
         RebuildMeshPeers();
+        RebuildNetworkItems();
         RebuildConnections();
         UpdateStatusSummary();
         MapLayoutVersion++;
@@ -634,7 +680,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     private void OnNetworkUpdateNodeInfo(Network network, string oldNick, Node node) => RunOnUi(() =>
     {
+        MaybeRequestPeerAvatar(network, node);
         RebuildMeshPeers();
+        RebuildNetworkItems();
         OnSelectedMapNodeChanged(SelectedMapNode);
         UpdateStatusSummary();
         MapLayoutVersion++;
@@ -652,20 +700,28 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     private void OnNetworkChatMembershipChanged(Network network, ChatEventArgs args) => RunOnUi(() =>
     {
         RebuildChatRooms();
-        var convo = EnsureRoomConversation(args.Room);
+        var convo = EnsureRoomConversation(args.Room, network);
         UpdateRoomConversationMembers(convo, args.Room);
     });
 
     private bool OnNetworkReceivedKey(Network network, ReceivedKeyEventArgs args)
     {
         var who = args.Key.Info ?? args.Node?.NickName ?? "unknown peer";
-        RunOnUi(() => StatusBanner = $"Received public key from {who} — review in Connections → Trusted Friends.");
+        RunOnUi(() =>
+        {
+            EnqueueIncomingPublicKey(network, args);
+            StatusBanner = $"Received public key from {who} — review to trust.";
+        });
         return false;
     }
 
     private void OnNetworkReceivedChatInvite(Network network, Node inviteFrom, ChatRoom room, ChatInviteInfo invitation)
     {
-        RunOnUi(() => StatusBanner = $"{inviteFrom?.NickName ?? "A peer"} invited you to chatroom {room?.Name ?? invitation.RoomName}.");
+        RunOnUi(() =>
+        {
+            EnqueueIncomingChatInvite(network, inviteFrom, room, invitation);
+            StatusBanner = $"{inviteFrom?.NickName ?? "A peer"} invited you to chatroom {room?.Name ?? invitation.RoomName}.";
+        });
     }
 
     private void OnNetworkNonCriticalError(Network network, Node from, MeshworkError error)
@@ -681,24 +737,36 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     private void OnNetworkChatMessage(ChatRoom room, Node from, string text) => RunOnUi(() =>
     {
         RebuildChatRooms();
-        var convo = EnsureRoomConversation(room);
+        var convo = EnsureRoomConversation(room, from.Network ?? SelectedNetwork);
+        var isLocal = string.Equals(from.NodeID, MeshCore.MyNodeID, StringComparison.OrdinalIgnoreCase);
         convo.Messages.Add(new ChatMessageEntry(
             DateTime.Now.ToString("HH:mm:ss"),
             from.NickName ?? from.NodeID[..8],
             from.NodeID,
             text,
-            string.Equals(from.NodeID, MeshCore.MyNodeID, StringComparison.OrdinalIgnoreCase)));
+            isLocal));
+        if (!isLocal && (!IsChatsSelected || IsShowingChatroomList || !ReferenceEquals(SelectedConversation, convo)))
+        {
+            convo.UnreadCount++;
+            RecalculateUnreadMessages();
+        }
     });
 
     private void OnNetworkPrivateMessage(Network network, Node from, string text) => RunOnUi(() =>
     {
-        var convo = EnsureDirectConversation(from);
+        var convo = EnsureDirectConversation(from, network);
+        var isLocal = string.Equals(from.NodeID, MeshCore.MyNodeID, StringComparison.OrdinalIgnoreCase);
         convo.Messages.Add(new ChatMessageEntry(
             DateTime.Now.ToString("HH:mm:ss"),
             from.NickName ?? from.NodeID[..8],
             from.NodeID,
             text,
-            string.Equals(from.NodeID, MeshCore.MyNodeID, StringComparison.OrdinalIgnoreCase)));
+            isLocal));
+        if (!isLocal && (!IsChatsSelected || IsShowingChatroomList || !ReferenceEquals(SelectedConversation, convo)))
+        {
+            convo.UnreadCount++;
+            RecalculateUnreadMessages();
+        }
     });
 
     private void OnNetworkMemoChanged(Network network, Memo memo) => RunOnUi(RebuildMemos);
@@ -786,8 +854,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         {
             vm.RefreshFromModel();
         }
+        OnPropertyChanged(nameof(CanOpenSelectedTransferFile));
         RebuildConnections();
         RebuildSignalingRelays();
+        RefreshIndexingStatus();
         UpdateStatusSummary();
     }
 
@@ -804,7 +874,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         var totalFiles = net.CountTotalSharedFiles();
         var totalBytes = net.CountTotalSharedBytes();
         var links = net.ReadyLocalConnections.Length;
-        StatusSummary = $"{net.NetworkName}: {users} user{(users == 1 ? "" : "s")} online ({links} direct link{(links == 1 ? "" : "s")}) • {totalFiles:N0} files shared ({TransferItemViewModel.FormatBytes(totalBytes)})";
+        var multiPrefix = MeshCore.Networks.Length > 1 ? $"[{MeshCore.Networks.Length} networks] " : string.Empty;
+        StatusSummary = $"{multiPrefix}{net.NetworkName}: {users} user{(users == 1 ? "" : "s")} online ({links} direct link{(links == 1 ? "" : "s")}) • {totalFiles:N0} files shared ({TransferItemViewModel.FormatBytes(totalBytes)})";
     }
 
     private void RebuildNetworkScopedLists()
@@ -822,53 +893,33 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     private void RebuildMeshPeers()
     {
         MeshPeers.Clear();
-        if (SelectedNetwork == null)
+        if (SelectedNetwork != null)
         {
-            return;
+            foreach (var node in SelectedNetwork.Nodes.Values.OrderBy(n => n != SelectedNetwork.LocalNode).ThenBy(n => n.NickName))
+            {
+                MeshPeers.Add(CreatePeerSummaryItem(SelectedNetwork, node));
+            }
         }
-
-        foreach (var node in SelectedNetwork.Nodes.Values.OrderBy(n => n != SelectedNetwork.LocalNode).ThenBy(n => n.NickName))
-        {
-            var isLocal = node == SelectedNetwork.LocalNode;
-            var status = isLocal
-                ? "Local Node"
-                : node.IsConnectedLocally
-                    ? "Direct Peer"
-                    : "Mesh Hop";
-            var stats = node.Files > 0
-                ? $"{node.Files:N0} Files ({TransferItemViewModel.FormatBytes(node.Bytes)})"
-                : (isLocal || node.FinishedKeyExchange ? "No shared files" : "Handshaking…");
-            var ep = node.FirstConnectableDestination?.ToString() ?? (node.Verified ? "Verified" : "Untrusted");
-            MeshPeers.Add(new PeerSummaryItem(
-                node.NodeID,
-                isLocal ? $"{node.NickName} (You)" : (node.NickName ?? ShortenId(node.NodeID)),
-                status,
-                ep,
-                stats,
-                node.Verified,
-                node.IsConnectedLocally,
-                node));
-        }
+        RebuildNetworkUserGroups();
     }
 
     private void RebuildChatRooms()
     {
         AvailableChatRooms.Clear();
-        if (SelectedNetwork == null)
+        foreach (var net in MeshCore.Networks)
         {
-            return;
-        }
-
-        foreach (var room in SelectedNetwork.ChatRooms.OrderBy(r => r.Name))
-        {
-            AvailableChatRooms.Add(new ChatRoomListEntry(
-                room.Id,
-                room.Name,
-                SelectedNetwork.NetworkName,
-                room.Users.Count,
-                room.HasPassword,
-                room.InRoom,
-                room));
+            foreach (var room in net.ChatRooms.OrderBy(r => r.Name))
+            {
+                AvailableChatRooms.Add(new ChatRoomListEntry(
+                    room.Id,
+                    room.Name,
+                    net.NetworkName,
+                    room.Users.Count,
+                    room.HasPassword,
+                    room.InRoom,
+                    room,
+                    net));
+            }
         }
     }
 
@@ -893,6 +944,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 memo.Text ?? string.Empty,
                 valid ? "Ed25519 Verified" : "Invalid Signature",
                 valid,
+                MeshCore.IsLocalNode(memo.Node),
+                SelectedNetwork.NetworkName,
                 memo));
         }
 
@@ -900,6 +953,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         {
             SelectedMemo = Memos.FirstOrDefault(m => string.Equals(m.Id, previousId, StringComparison.Ordinal));
         }
+        OnPropertyChanged(nameof(CanEditOrDeleteSelectedMemo));
     }
 
     private void RebuildConnections()
@@ -1016,9 +1070,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
     }
 
-    private ChatConversationItem EnsureRoomConversation(ChatRoom room)
+    private ChatConversationItem EnsureRoomConversation(ChatRoom room, Network? network = null)
     {
-        var key = $"room:{room.Id}";
+        var net = network ?? SelectedNetwork;
+        var key = $"room:{net?.NetworkID}:{room.Id}";
         var existing = ChatConversations.FirstOrDefault(c => c.Key == key);
         if (existing != null)
         {
@@ -1032,7 +1087,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             Key = key,
             Title = displayTitle,
             Kind = "Room",
-            RoomRef = room
+            RoomRef = room,
+            NetworkRef = net
         };
         UpdateRoomConversationMembers(item, room);
         ChatConversations.Add(item);
@@ -1046,7 +1102,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             .Select(n => n.NickName ?? ShortenId(n.NodeID))
             .OrderBy(n => n, StringComparer.OrdinalIgnoreCase)
             .ToList();
-        convo.Subtitle = $"{members.Count} user{(members.Count == 1 ? "" : "s")} in {displayTitle}";
+        var netSuffix = convo.NetworkRef != null ? $" ({convo.NetworkRef.NetworkName})" : string.Empty;
+        convo.Subtitle = $"{members.Count} user{(members.Count == 1 ? "" : "s")} in {displayTitle}{netSuffix}";
         convo.RoomMembers.Clear();
         foreach (var member in members)
         {
@@ -1054,22 +1111,25 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
     }
 
-    private ChatConversationItem EnsureDirectConversation(Node node)
+    private ChatConversationItem EnsureDirectConversation(Node node, Network? network = null)
     {
-        var key = $"dm:{node.NodeID}";
+        var net = network ?? node.Network ?? SelectedNetwork;
+        var key = $"dm:{net?.NetworkID}:{node.NodeID}";
         var existing = ChatConversations.FirstOrDefault(c => c.Key == key);
         if (existing != null)
         {
             return existing;
         }
 
+        var netSuffix = net != null ? $" • {net.NetworkName}" : string.Empty;
         var item = new ChatConversationItem
         {
             Key = key,
             Title = node.NickName ?? ShortenId(node.NodeID),
             Kind = "DM",
             DirectNodeRef = node,
-            Subtitle = $"Direct encrypted chat ({ShortenId(node.NodeID)})"
+            NetworkRef = net,
+            Subtitle = $"Direct encrypted chat ({ShortenId(node.NodeID)}){netSuffix}"
         };
         ChatConversations.Add(item);
         return item;
@@ -1098,6 +1158,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         IsJoinChatDialogOpen = false;
         IsPreferencesDialogOpen = false;
         IsAboutDialogOpen = false;
+        CloseParityDialogs();
     }
 
     [RelayCommand]
@@ -1112,6 +1173,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     private void OpenPostMemoDialog()
     {
         CloseAllDialogs();
+        editingMemoRef = null;
+        MemoDialogTitle = "Post Memo";
+        MemoDialogSubmitLabel = "Post Signed Memo";
+        NewMemoSubject = string.Empty;
+        NewMemoText = string.Empty;
         IsPostMemoDialogOpen = true;
     }
 
@@ -1167,7 +1233,13 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     [RelayCommand]
     private void JoinSelectedListedRoom()
     {
-        if (SelectedNetwork == null || SelectedChatRoomEntry == null)
+        if (SelectedChatRoomEntry == null)
+        {
+            return;
+        }
+
+        var net = SelectedChatRoomEntry.NetworkRef ?? SelectedNetwork;
+        if (net == null)
         {
             return;
         }
@@ -1178,6 +1250,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             if (room.HasPassword)
             {
                 CloseAllDialogs();
+                SelectedNetwork = net;
                 JoinRoomName = room.Name;
                 JoinRoomPassword = string.Empty;
                 IsJoinChatDialogOpen = true;
@@ -1187,7 +1260,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
             try
             {
-                SelectedNetwork.JoinOrCreateChat(room.Name, null);
+                net.JoinOrCreateChat(room.Name, null);
             }
             catch (Exception ex)
             {
@@ -1195,7 +1268,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 return;
             }
         }
-        SelectedConversation = EnsureRoomConversation(room);
+        SelectedConversation = EnsureRoomConversation(room, net);
         IsShowingChatroomList = false;
     }
 
@@ -1242,9 +1315,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     [RelayCommand]
     private void ImportInvite()
     {
-        if (SelectedNetwork == null)
+        if (MeshCore.Networks.Length == 0)
         {
-            StatusBanner = "No active network selected.";
+            StatusBanner = "No active network configured.";
             return;
         }
 
@@ -1273,10 +1346,18 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 pub.Nickname = PeerNickNameInput.Trim();
             }
 
+            var targetNet = ResolveOrJoinInviteNetwork(pub.NetworkName, out var joinedNew);
+            if (!ReferenceEquals(SelectedNetwork, targetNet))
+            {
+                SelectedNetwork = targetNet;
+            }
+
             var trusted = new TrustedNodeInfo(pub);
-            SelectedNetwork.AddTrustedNode(trusted);
+            targetNet.AddTrustedNode(trusted);
             Settings.SyncNetworkInfoAndSave(MeshCore);
+            RebuildNetworkItems();
             RebuildTrustedPeers();
+            RebuildMeshPeers();
 
             if (!string.IsNullOrWhiteSpace(pub.EndpointHint))
             {
@@ -1290,9 +1371,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
             InviteOrKeyInput = string.Empty;
             PeerNickNameInput = string.Empty;
+            var joinPrefix = joinedNew ? $"Joined network '{targetNet.NetworkName}' and trusted" : "Trusted";
             StatusBanner = MeshCore.SignalingService.Relays.Length > 0
-                ? $"Trusted {trusted.Identifier} ({ShortenId(trusted.NodeId)}) — searching for peer automatically…"
-                : $"Trusted peer added: {trusted.Identifier} ({ShortenId(trusted.NodeId)}).";
+                ? $"{joinPrefix} {trusted.Identifier} ({ShortenId(trusted.NodeId)}) — searching for peer automatically…"
+                : $"{joinPrefix} {trusted.Identifier} ({ShortenId(trusted.NodeId)}) on {targetNet.NetworkName}.";
         }
         catch (Exception ex)
         {
@@ -1331,14 +1413,15 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     [RelayCommand]
     private async Task ConnectSelectedPeerAsync()
     {
-        if (SelectedNetwork == null)
+        var targetNode = SelectedMapNode ?? SelectedPeer?.NodeRef;
+        var net = targetNode?.Network ?? SelectedNetwork;
+        if (net == null)
         {
             StatusBanner = "No active network selected.";
             return;
         }
 
-        var targetNode = SelectedMapNode ?? SelectedPeer?.NodeRef;
-        if (targetNode == null || targetNode == SelectedNetwork.LocalNode)
+        if (targetNode == null || targetNode == net.LocalNode)
         {
             StatusBanner = "Select a remote friend first to connect.";
             return;
@@ -1346,8 +1429,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
         try
         {
-            var status = await SelectedNetwork.ConnectToPeerAsync(targetNode);
+            var status = await net.ConnectToPeerAsync(targetNode);
             IsConnectDialogOpen = false;
+            IsUserInfoDialogOpen = false;
             StatusBanner = status;
             NotifyPeerActionStates();
         }
@@ -1360,19 +1444,16 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     [RelayCommand]
     private void OpenDirectMessage()
     {
-        if (SelectedNetwork == null)
-        {
-            return;
-        }
-
         var target = SelectedMapNode ?? SelectedPeer?.NodeRef;
-        if (target == null || target == SelectedNetwork.LocalNode)
+        var net = target?.Network ?? SelectedNetwork;
+        if (net == null || target == null || target == net.LocalNode)
         {
             StatusBanner = "Select a remote user first.";
             return;
         }
 
-        SelectedConversation = EnsureDirectConversation(target);
+        IsUserInfoDialogOpen = false;
+        SelectedConversation = EnsureDirectConversation(target, net);
         IsShowingChatroomList = false;
         SelectedSectionIndex = 1;
     }
@@ -1380,20 +1461,17 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     [RelayCommand]
     private void BrowseSelectedPeer()
     {
-        if (SelectedNetwork == null)
-        {
-            return;
-        }
-
         var target = SelectedMapNode ?? SelectedPeer?.NodeRef;
-        if (target == null)
+        var net = target?.Network ?? SelectedNetwork;
+        if (net == null || target == null)
         {
             return;
         }
 
-        var path = target == SelectedNetwork.LocalNode
+        IsUserInfoDialogOpen = false;
+        var path = target == net.LocalNode
             ? "/local"
-            : PathUtil.Join($"/{SelectedNetwork.NetworkID}", target.NodeID);
+            : PathUtil.Join($"/{net.NetworkID}", target.NodeID);
         SelectedSectionIndex = 3;
         BrowseDirectory(path);
     }
@@ -1503,7 +1581,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
             if (room != null)
             {
-                SelectedConversation = EnsureRoomConversation(room);
+                SelectedConversation = EnsureRoomConversation(room, SelectedNetwork);
                 IsShowingChatroomList = false;
             }
             JoinRoomPassword = string.Empty;
@@ -1520,17 +1598,18 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     [RelayCommand]
     private void LeaveSelectedChat()
     {
-        if (SelectedNetwork == null || SelectedConversation == null)
+        if (SelectedConversation == null)
         {
             return;
         }
 
         var toClose = SelectedConversation;
+        var net = toClose.NetworkRef ?? SelectedNetwork;
         try
         {
-            if (toClose.RoomRef != null && toClose.RoomRef.InRoom)
+            if (net != null && toClose.RoomRef != null && toClose.RoomRef.InRoom)
             {
-                SelectedNetwork.LeaveChat(toClose.RoomRef);
+                net.LeaveChat(toClose.RoomRef);
                 StatusBanner = $"Left chatroom {toClose.RoomRef.Name}.";
             }
         }
@@ -1539,6 +1618,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             StatusBanner = $"Leave chat failed: {ex.Message}";
         }
         ChatConversations.Remove(toClose);
+        RecalculateUnreadMessages();
         SelectedConversation = ChatConversations.FirstOrDefault();
         if (SelectedConversation == null)
         {
@@ -1550,7 +1630,13 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     [RelayCommand]
     private void SendChatOrDm()
     {
-        if (SelectedNetwork == null || SelectedConversation == null || string.IsNullOrWhiteSpace(ChatMessageText))
+        if (SelectedConversation == null || string.IsNullOrWhiteSpace(ChatMessageText))
+        {
+            return;
+        }
+
+        var net = SelectedConversation.NetworkRef ?? SelectedNetwork;
+        if (net == null)
         {
             return;
         }
@@ -1560,7 +1646,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         {
             if (SelectedConversation.RoomRef != null)
             {
-                SelectedNetwork.SendChatMessage(SelectedConversation.RoomRef, text);
+                net.SendChatMessage(SelectedConversation.RoomRef, text);
                 SelectedConversation.Messages.Add(new ChatMessageEntry(
                     DateTime.Now.ToString("HH:mm:ss"),
                     Settings.NickName,
@@ -1570,7 +1656,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             }
             else if (SelectedConversation.DirectNodeRef != null)
             {
-                SelectedNetwork.SendPrivateMessage(SelectedConversation.DirectNodeRef, text);
+                net.SendPrivateMessage(SelectedConversation.DirectNodeRef, text);
                 SelectedConversation.Messages.Add(new ChatMessageEntry(
                     DateTime.Now.ToString("HH:mm:ss"),
                     Settings.NickName,
@@ -1598,6 +1684,25 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
         try
         {
+            if (editingMemoRef != null)
+            {
+                var targetMemo = editingMemoRef;
+                targetMemo.Subject = NewMemoSubject.Trim();
+                targetMemo.Text = NewMemoText.Trim();
+                targetMemo.Sign();
+                targetMemo.Network.PostMemo(targetMemo);
+                editingMemoRef = null;
+                NewMemoSubject = string.Empty;
+                NewMemoText = string.Empty;
+                IsPostMemoDialogOpen = false;
+                RebuildMemos();
+                SelectedMemo = Memos.FirstOrDefault(m => string.Equals(m.Id, targetMemo.ID, StringComparison.Ordinal))
+                    ?? Memos.FirstOrDefault();
+                SelectedSectionIndex = 2;
+                StatusBanner = "Updated and re-signed memo.";
+                return;
+            }
+
             var memo = new Memo(SelectedNetwork)
             {
                 Subject = NewMemoSubject.Trim(),
@@ -1808,7 +1913,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     [RelayCommand]
     private void RunSearch()
     {
-        if (SelectedNetwork == null || string.IsNullOrWhiteSpace(SearchQuery))
+        if (MeshCore.Networks.Length == 0 || string.IsNullOrWhiteSpace(SearchQuery))
         {
             return;
         }
@@ -1820,7 +1925,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
         var query = SearchQuery.Trim();
         SearchResults.Clear();
-        activeSearch = MeshCore.FileSearchManager.NewFileSearch(query, SelectedNetwork.NetworkID);
+        var scopeNetworkId = string.Equals(SelectedSearchScope, "Selected Network", StringComparison.OrdinalIgnoreCase)
+            ? SelectedNetwork?.NetworkID
+            : null;
+        activeSearch = MeshCore.FileSearchManager.NewFileSearch(query, scopeNetworkId);
         activeSearch.NewResults += OnSearchNewResults;
 
         var existing = ActiveSearches.FirstOrDefault(s => string.Equals(s.Query, query, StringComparison.OrdinalIgnoreCase));
@@ -1829,7 +1937,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             ActiveSearches.Remove(existing);
         }
         ActiveSearches.Insert(0, new ActiveSearchSidebarItem(query, query, activeSearch));
-        StatusBanner = $"Searching mesh for '{query}'…";
+        StatusBanner = scopeNetworkId == null
+            ? $"Searching all networks for '{query}'…"
+            : $"Searching {SelectedNetwork?.NetworkName} for '{query}'…";
     }
 
     [RelayCommand]
@@ -1851,18 +1961,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
         SearchQuery = item.Query;
         SelectedSectionIndex = 4;
-        SearchResults.Clear();
-        foreach (var r in item.SearchRef.Results)
-        {
-            SearchResults.Add(new SearchResultItemViewModel(
-                r.Name,
-                r.Node.NickName ?? ShortenId(r.Node.NodeID),
-                r.Size >= 0 ? TransferItemViewModel.FormatBytes(r.Size) : "-",
-                r.Type.ToString(),
-                r.FullPath,
-                r.InfoHash ?? string.Empty,
-                r));
-        }
+        RefreshFilteredSearchResults();
     }
 
     [RelayCommand]
@@ -1889,14 +1988,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         {
             foreach (var r in results)
             {
-                SearchResults.Add(new SearchResultItemViewModel(
-                    r.Name,
-                    r.Node.NickName ?? ShortenId(r.Node.NodeID),
-                    r.Size >= 0 ? TransferItemViewModel.FormatBytes(r.Size) : "-",
-                    r.Type.ToString(),
-                    r.FullPath,
-                    r.InfoHash ?? string.Empty,
-                    r));
+                if (MatchesSearchFilters(r))
+                {
+                    SearchResults.Add(CreateSearchResultViewModel(r));
+                }
             }
 
             var idx = ActiveSearches.ToList().FindIndex(s => ReferenceEquals(s.SearchRef, search));
@@ -2185,6 +2280,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         var prevInc = Settings.IncompleteDownloadDir;
         var prevStun = Settings.StunServer;
         var prevDirs = Settings.SharedDirectories?.ToArray() ?? Array.Empty<string>();
+        var prevEnableDl = Settings.EnableGlobalDownloadSpeedLimit;
+        var prevDlLimit = Settings.GlobalDownloadSpeedLimit;
+        var prevEnableUl = Settings.EnableGlobalUploadSpeedLimit;
+        var prevUlLimit = Settings.GlobalUploadSpeedLimit;
+        var prevAutoConnect = Settings.AutoConnectCount;
 
         try
         {
@@ -2205,6 +2305,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 ? SettingsBase.DefaultStunServer
                 : SettingsStunServer.Trim();
             Settings.SharedDirectories = SharedFolders.ToArray();
+            Settings.EnableGlobalDownloadSpeedLimit = SettingsEnableDownloadLimit;
+            Settings.GlobalDownloadSpeedLimit = Math.Max(1, SettingsDownloadLimitKb);
+            Settings.EnableGlobalUploadSpeedLimit = SettingsEnableUploadLimit;
+            Settings.GlobalUploadSpeedLimit = Math.Max(1, SettingsUploadLimitKb);
+            Settings.AutoConnectCount = Math.Max(0, SettingsAutoConnectCount);
 
             var newNetName = SettingsNetworkName?.Trim();
             if (!string.IsNullOrWhiteSpace(newNetName))
@@ -2222,6 +2327,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             MeshCore.ReloadSettings();
             LocalNickName = Settings.NickName;
             LocalTcpPort = MeshCore.TcpListener?.LocalPort ?? Settings.TcpListenPort;
+            RebuildNetworkItems();
+            RebuildNetworkUserGroups();
             GenerateInvite();
             IsPreferencesDialogOpen = false;
             StatusBanner = "Preferences saved.";
@@ -2236,6 +2343,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             Settings.IncompleteDownloadDir = prevInc;
             Settings.StunServer = prevStun;
             Settings.SharedDirectories = prevDirs;
+            Settings.EnableGlobalDownloadSpeedLimit = prevEnableDl;
+            Settings.GlobalDownloadSpeedLimit = prevDlLimit;
+            Settings.EnableGlobalUploadSpeedLimit = prevEnableUl;
+            Settings.GlobalUploadSpeedLimit = prevUlLimit;
+            Settings.AutoConnectCount = prevAutoConnect;
             try { Settings.SaveSettings(); } catch { }
             LoadSettingsFields();
             StatusBanner = $"Failed to save preferences: {ex.Message}";
@@ -2270,6 +2382,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         MeshCore.FileTransferManager.FileTransferRemoved -= OnFileTransferRemoved;
         MeshCore.LanDiscovery.NearbyNodeDiscovered -= OnNearbyNodeDiscovered;
         MeshCore.SignalingService.SignalingStatusChanged -= OnSignalingStatusChanged;
+        UnsubscribeParityEvents();
 
         foreach (var net in attachedNetworks.ToList())
         {

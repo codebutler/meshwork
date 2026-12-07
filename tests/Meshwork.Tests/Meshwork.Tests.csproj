@@ -26,4 +26,7 @@
     <ProjectReference Include="..\..\src\Meshwork.Client.ConsoleClient\Meshwork.Client.ConsoleClient.csproj" />
     <ProjectReference Include="..\..\src\Meshwork.Client.Avalonia\Meshwork.Client.Avalonia.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <Content Include="xunit.runner.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
 </Project>

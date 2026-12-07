@@ -151,6 +151,102 @@ public partial class MainView : UserControl
         }
     }
 
+    private async void OnCopyPrivateKeyClick(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is not MainViewModel vm)
+        {
+            return;
+        }
+
+        try
+        {
+            var clipboard = TopLevel.GetTopLevel(this)?.Clipboard;
+            if (clipboard != null && !string.IsNullOrEmpty(vm.CurrentPrivateKeyBase64))
+            {
+                await clipboard.SetTextAsync(vm.CurrentPrivateKeyBase64);
+                vm.StatusBanner = "Copied Ed25519 private key backup to clipboard — keep it secret!";
+            }
+            else
+            {
+                vm.StatusBanner = "Clipboard is not available on this platform.";
+            }
+        }
+        catch (Exception ex)
+        {
+            vm.StatusBanner = $"Clipboard copy failed: {ex.Message}";
+        }
+    }
+
+    private async void OnChooseAvatarClick(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is not MainViewModel vm)
+        {
+            return;
+        }
+
+        try
+        {
+            var storage = TopLevel.GetTopLevel(this)?.StorageProvider;
+            if (storage == null || !storage.CanOpen)
+            {
+                vm.StatusBanner = "File picker is not available on this platform.";
+                return;
+            }
+
+            var picked = await storage.OpenFilePickerAsync(new FilePickerOpenOptions
+            {
+                Title = "Choose Avatar Image",
+                AllowMultiple = false,
+                FileTypeFilter =
+                [
+                    new FilePickerFileType("Images")
+                    {
+                        Patterns = ["*.png", "*.jpg", "*.jpeg", "*.webp", "*.gif", "*.bmp"]
+                    }
+                ]
+            });
+
+            if (picked.Count == 0)
+            {
+                return;
+            }
+
+            await using var stream = await picked[0].OpenReadAsync();
+            using var ms = new System.IO.MemoryStream();
+            await stream.CopyToAsync(ms);
+            vm.SetLocalAvatarBytes(ms.ToArray());
+        }
+        catch (Exception ex)
+        {
+            vm.StatusBanner = $"Avatar selection failed: {ex.Message}";
+        }
+    }
+
+    private void OnGroupedUserPointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (DataContext is MainViewModel vm && sender is Control { DataContext: PeerSummaryItem peer })
+        {
+            vm.SelectGroupedPeerCommand.Execute(peer);
+        }
+    }
+
+    private void OnGroupedUserDoubleTapped(object? sender, TappedEventArgs e)
+    {
+        if (DataContext is MainViewModel vm && sender is Control { DataContext: PeerSummaryItem peer })
+        {
+            vm.SelectGroupedPeerCommand.Execute(peer);
+            vm.OpenDirectMessageCommand.Execute(null);
+        }
+    }
+
+    private void OnTransfersGridDoubleTapped(object? sender, TappedEventArgs e)
+    {
+        if (DataContext is MainViewModel vm && vm.SelectedTransfer != null)
+        {
+            vm.OpenTransferDetailsDialogCommand.Execute(null);
+        }
+    }
+
     private void OnUsersListDoubleTapped(object? sender, TappedEventArgs e)
     {
         if (DataContext is MainViewModel vm)

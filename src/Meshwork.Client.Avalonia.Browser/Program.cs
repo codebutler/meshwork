@@ -19,6 +19,7 @@ namespace Meshwork.Client.Avalonia.Browser;
 internal static partial class Program
 {
     private const string SettingsStorageKey = "meshwork.settings.v1";
+    private const string AvatarStorageKey = "meshwork.avatar.v1";
 
     [JSImport("meshworkStorage.getItem", "main.js")]
     private static partial string? JsGetStorageItem(string key);
@@ -43,12 +44,15 @@ internal static partial class Program
                 settings.SaveSettings();
             }
 
-            var avatars = new AvaloniaAvatarManager();
+            var avatars = new AvaloniaAvatarManager(
+                customLoadBase64: () => JsGetStorageItem(AvatarStorageKey),
+                customSaveBase64: b64 => JsSetStorageItem(AvatarStorageKey, b64 ?? string.Empty));
             var core = new Core(settings, new CrossPlatformService(), new BrowserWebRtcAdapter())
             {
                 AvatarManager = avatars
             };
             core.Start();
+            avatars.LoadLocalAvatar(core);
 
             var vm = new MainViewModel(core, settings, avatars, ownsCore: true);
             var net = core.Networks.Length > 0 ? core.Networks[0] : null;

@@ -136,6 +136,10 @@ namespace Meshwork.Backend.Feature.FileTransfer
 			get;
 			set;
 		}
+
+		string CompletedFilePath {
+			get;
+		}
 	}
 
 	internal interface IFileTransferInternal

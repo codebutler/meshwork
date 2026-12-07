@@ -155,12 +155,28 @@ namespace Meshwork.Backend.Core.Protocol
 			Size = file.Size;
 			InfoHash = file.InfoHash;
 			SHA1 = file.SHA1;
-			Type = FileType.Other;
+			Type = ClassifyFileType(file.Name);
 			PieceLength = file.PieceLength;
 
 			if (includePieces) {
 				Pieces = file.Pieces;
 			}
+		}
+
+		public static FileType ClassifyFileType(string fileName)
+		{
+			if (string.IsNullOrWhiteSpace(fileName)) {
+				return FileType.Other;
+			}
+
+			var ext = System.IO.Path.GetExtension(fileName).ToLowerInvariant();
+			return ext switch {
+				".mp3" or ".flac" or ".wav" or ".ogg" or ".aac" or ".m4a" or ".opus" or ".wma" => FileType.Audio,
+				".mp4" or ".mkv" or ".avi" or ".mov" or ".webm" or ".wmv" or ".m4v" or ".mpg" or ".mpeg" => FileType.Video,
+				".png" or ".jpg" or ".jpeg" or ".gif" or ".webp" or ".bmp" or ".svg" or ".tif" or ".tiff" or ".heic" => FileType.Image,
+				".pdf" or ".txt" or ".md" or ".doc" or ".docx" or ".rtf" or ".odt" or ".csv" or ".xls" or ".xlsx" or ".ppt" or ".pptx" or ".epub" => FileType.Document,
+				_ => FileType.Other
+			};
 		}
 	}
 
