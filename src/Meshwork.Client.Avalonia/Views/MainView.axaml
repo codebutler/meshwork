@@ -606,7 +606,7 @@
                                     </DataTemplate>
                                 </DataGridTemplateColumn.CellTemplate>
                             </DataGridTemplateColumn>
-                            <DataGridTemplateColumn Width="28">
+                            <DataGridTemplateColumn Width="28" CanUserResize="False">
                                 <DataGridTemplateColumn.HeaderTemplate>
                                     <DataTemplate>
                                         <Image Source="avares://Meshwork.Client.Avalonia/Assets/attachment-col-small.png" Width="12" Height="12" />
@@ -861,7 +861,7 @@
                             </ContextMenu>
                         </DataGrid.ContextMenu>
                         <DataGrid.Columns>
-                            <DataGridTemplateColumn Header="" Width="30">
+                            <DataGridTemplateColumn Header="" Width="30" CanUserResize="False">
                                 <DataGridTemplateColumn.CellTemplate>
                                     <DataTemplate x:DataType="vm:TransferItemViewModel">
                                         <Grid HorizontalAlignment="Center" VerticalAlignment="Center">
@@ -913,7 +913,7 @@
                             </ContextMenu>
                         </DataGrid.ContextMenu>
                         <DataGrid.Columns>
-                            <DataGridTemplateColumn Header="" Width="30">
+                            <DataGridTemplateColumn Header="" Width="30" CanUserResize="False">
                                 <DataGridTemplateColumn.CellTemplate>
                                     <DataTemplate x:DataType="vm:ConnectionItemViewModel">
                                         <Grid HorizontalAlignment="Center" VerticalAlignment="Center">

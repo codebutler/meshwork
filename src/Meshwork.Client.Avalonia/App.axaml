@@ -74,6 +74,9 @@
             <Setter Property="BorderThickness" Value="0" />
             <Setter Property="RowBackground" Value="#FFFFFF" />
             <Setter Property="FontSize" Value="12.5" />
+            <Setter Property="CanUserResizeColumns" Value="True" />
+            <Setter Property="CanUserReorderColumns" Value="True" />
+            <Setter Property="CanUserSortColumns" Value="True" />
         </Style>
 
         <!-- Authentic classic GTK/Desktop bordered TabControl & TabItem (real tabs, not flat Fluent underlines) -->
