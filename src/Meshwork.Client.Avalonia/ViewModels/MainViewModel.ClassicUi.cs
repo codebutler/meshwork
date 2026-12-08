@@ -87,6 +87,10 @@ public partial class MainViewModel
     partial void OnConnectDialogNetworkChanged(Network? value)
     {
         RebuildConnectDialogPeers();
+        if (value != null)
+        {
+            MyInviteUri = new PublicKey(Settings.NickName, MeshCore.MyNodeID).ToInviteUri(value.NetworkName);
+        }
     }
 
     partial void OnConnectDialogDropdownPeerChanged(TrustedPeerItemViewModel? value)
@@ -266,7 +270,10 @@ public partial class MainViewModel
 
     public string BuildClassicPublicKeyClipboardText()
     {
-        var netName = SelectedNetwork?.NetworkName ?? MeshCore.Networks.FirstOrDefault()?.NetworkName ?? "Meshwork";
+        var netName = (IsConnectDialogOpen ? ConnectDialogNetwork?.NetworkName : null)
+            ?? SelectedNetwork?.NetworkName
+            ?? MeshCore.Networks.FirstOrDefault()?.NetworkName
+            ?? "Meshwork";
         var pub = new PublicKey(Settings.NickName, MeshCore.MyNodeID);
         return pub.ToInviteUri(netName);
     }

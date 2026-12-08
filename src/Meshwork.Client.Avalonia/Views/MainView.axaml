@@ -1064,6 +1064,17 @@
                         <TextBlock Text="Connect to a new Friend..." Foreground="#0000EE" TextDecorations="Underline" FontSize="12" />
                     </Button>
 
+                    <Border Height="1" Background="#CCCCCC" />
+
+                    <!-- Your Invite Link (share with a friend) -->
+                    <StackPanel Spacing="4">
+                        <TextBlock Text="Your Invite Link:" FontSize="11.5" Foreground="#333333" />
+                        <Grid ColumnDefinitions="*,Auto">
+                            <TextBox Grid.Column="0" Text="{Binding MyInviteUri}" IsReadOnly="True" FontFamily="monospace" FontSize="11" Margin="0,0,6,0" />
+                            <Button Grid.Column="1" Content="Copy" Padding="12,4" Click="OnCopyPublicKeyClick" />
+                        </Grid>
+                    </StackPanel>
+
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
                         <Button Content="Cancel" Padding="14,5" Command="{Binding CloseAllDialogsCommand}" />
                         <Button Content="Connect" Padding="14,5" Command="{Binding ConnectFromClassicDialogCommand}" />
