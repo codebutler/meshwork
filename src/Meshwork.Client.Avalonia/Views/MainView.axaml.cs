@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using System.Threading.Tasks;
 using Avalonia.Controls;
 using Avalonia.Input;
@@ -21,6 +22,30 @@ public partial class MainView : UserControl
                 vm.OpenDirectMessageCommand.Execute(null);
             }
         };
+        NetworkMap.ContextMenuRequested += (node, _) =>
+        {
+            if (DataContext is not MainViewModel vm)
+            {
+                return;
+            }
+            if (node != null)
+            {
+                vm.SelectedMapNode = node;
+                if (Resources.TryGetResource("ClassicUserContextMenu", ActualThemeVariant, out var res) && res is ContextMenu userMenu)
+                {
+                    userMenu.DataContext = vm;
+                    userMenu.Open(NetworkMap);
+                }
+            }
+            else
+            {
+                if (Resources.TryGetResource("ClassicMapContextMenu", ActualThemeVariant, out var res) && res is ContextMenu mapMenu)
+                {
+                    mapMenu.DataContext = vm;
+                    mapMenu.Open(NetworkMap);
+                }
+            }
+        };
     }
 
     private void OnQuitMenuClick(object? sender, RoutedEventArgs e)
@@ -31,20 +56,16 @@ public partial class MainView : UserControl
         }
     }
 
-    private async void OnCopyInviteClick(object? sender, RoutedEventArgs e)
+    private async void OnCopyPublicKeyClick(object? sender, RoutedEventArgs e)
     {
-        if (DataContext is not MainViewModel vm)
-        {
-            return;
-        }
-
+        if (DataContext is not MainViewModel vm) return;
         try
         {
             var clipboard = TopLevel.GetTopLevel(this)?.Clipboard;
-            if (clipboard != null && !string.IsNullOrEmpty(vm.MyInviteUri))
+            if (clipboard != null)
             {
-                await clipboard.SetTextAsync(vm.MyInviteUri);
-                vm.StatusBanner = "Copied invite URI to clipboard.";
+                await clipboard.SetTextAsync(vm.BuildClassicPublicKeyClipboardText());
+                vm.StatusBanner = "The clipboard has been set.";
             }
             else
             {
@@ -54,6 +75,91 @@ public partial class MainView : UserControl
         catch (Exception ex)
         {
             vm.StatusBanner = $"Clipboard copy failed: {ex.Message}";
+        }
+    }
+
+    private async void OnSavePublicKeyFileClick(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is not MainViewModel vm) return;
+        try
+        {
+            var storage = TopLevel.GetTopLevel(this)?.StorageProvider;
+            if (storage == null || !storage.CanSave)
+            {
+                vm.StatusBanner = "File save dialog is not available on this platform.";
+                return;
+            }
+            var file = await storage.SaveFilePickerAsync(new FilePickerSaveOptions
+            {
+                Title = "Save Public Key...",
+                SuggestedFileName = $"{vm.LocalNickName}.mpk",
+                DefaultExtension = "mpk"
+            });
+            if (file == null) return;
+            await using var stream = await file.OpenWriteAsync();
+            await using var writer = new StreamWriter(stream);
+            await writer.WriteAsync(vm.BuildClassicArmoredPublicKey());
+            vm.StatusBanner = $"Saved public key to {file.Name}.";
+        }
+        catch (Exception ex)
+        {
+            vm.StatusBanner = $"Save public key failed: {ex.Message}";
+        }
+    }
+
+    private async void OnImportPublicKeyFileClick(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is not MainViewModel vm) return;
+        try
+        {
+            var storage = TopLevel.GetTopLevel(this)?.StorageProvider;
+            if (storage == null || !storage.CanOpen)
+            {
+                vm.StatusBanner = "File picker is not available on this platform.";
+                return;
+            }
+            var picked = await storage.OpenFilePickerAsync(new FilePickerOpenOptions
+            {
+                Title = "Select Public Key",
+                AllowMultiple = false
+            });
+            if (picked.Count == 0) return;
+            await using var stream = await picked[0].OpenReadAsync();
+            using var reader = new StreamReader(stream);
+            var text = await reader.ReadToEndAsync();
+            vm.ImportPublicKeyFileContent(text);
+        }
+        catch (Exception ex)
+        {
+            vm.StatusBanner = $"Failed to import public key: {ex.Message}";
+        }
+    }
+
+    private void OnToolbarSearchScopeClick(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is not MainViewModel vm || sender is not Control anchor) return;
+        var menu = new ContextMenu();
+        var allItem = new MenuItem { Header = "All Networks" };
+        allItem.Click += (_, _) => vm.SetToolbarSearchScopeCommand.Execute(null);
+        menu.Items.Add(allItem);
+        menu.Items.Add(new Separator());
+        foreach (var net in vm.Networks)
+        {
+            var captured = net;
+            var item = new MenuItem { Header = captured.NetworkName };
+            item.Click += (_, _) => vm.SetToolbarSearchScopeCommand.Execute(captured);
+            menu.Items.Add(item);
+        }
+        menu.Open(anchor);
+    }
+
+    private void OnUserInfoActionsClick(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is not MainViewModel vm || sender is not Control anchor) return;
+        if (Resources.TryGetResource("UserInfoActionsMenu", ActualThemeVariant, out var res) && res is ContextMenu menu)
+        {
+            menu.DataContext = vm;
+            menu.Open(anchor);
         }
     }
 
@@ -78,7 +184,7 @@ public partial class MainView : UserControl
         if (DataContext is not MainViewModel vm) return;
         try
         {
-            var path = await PickFolderPathAsync("Select Completed Downloads Folder");
+            var path = await PickFolderPathAsync("Move completed downloads to");
             if (!string.IsNullOrEmpty(path)) vm.SettingsDownloadDir = path;
         }
         catch (Exception ex)
@@ -92,7 +198,7 @@ public partial class MainView : UserControl
         if (DataContext is not MainViewModel vm) return;
         try
         {
-            var path = await PickFolderPathAsync("Select Incomplete Downloads Folder");
+            var path = await PickFolderPathAsync("Save downloaded files to");
             if (!string.IsNullOrEmpty(path)) vm.SettingsIncompleteDir = path;
         }
         catch (Exception ex)
@@ -106,7 +212,7 @@ public partial class MainView : UserControl
         if (DataContext is not MainViewModel vm) return;
         try
         {
-            var path = await PickFolderPathAsync("Select Folder to Share");
+            var path = await PickFolderPathAsync("Select Folder");
             if (!string.IsNullOrEmpty(path))
             {
                 vm.NewSharedFolderPath = path;
@@ -119,16 +225,20 @@ public partial class MainView : UserControl
         }
     }
 
-    private void OnZoomInClick(object? sender, RoutedEventArgs e) => NetworkMap.ZoomIn();
-    private void OnZoomOutClick(object? sender, RoutedEventArgs e) => NetworkMap.ZoomOut();
-    private void OnAutoArrangeClick(object? sender, RoutedEventArgs e) => NetworkMap.AutoArrange();
-    private void OnResetMapViewClick(object? sender, RoutedEventArgs e) => NetworkMap.ResetView();
-
     private void OnToolbarSearchKeyDown(object? sender, KeyEventArgs e)
     {
         if (e.Key == Key.Enter && DataContext is MainViewModel vm)
         {
             vm.RunToolbarSearchCommand.Execute(null);
+            e.Handled = true;
+        }
+    }
+
+    private void OnNewSearchKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter && DataContext is MainViewModel vm)
+        {
+            vm.ExecuteNewSearchPageSubmitCommand.Execute(null);
             e.Handled = true;
         }
     }
@@ -144,7 +254,7 @@ public partial class MainView : UserControl
 
     private void OnChatInputKeyDown(object? sender, KeyEventArgs e)
     {
-        if (e.Key == Key.Enter && DataContext is MainViewModel vm)
+        if (e.Key == Key.Enter && !e.KeyModifiers.HasFlag(KeyModifiers.Shift) && DataContext is MainViewModel vm)
         {
             vm.SendChatOrDmCommand.Execute(null);
             e.Handled = true;
@@ -153,18 +263,14 @@ public partial class MainView : UserControl
 
     private async void OnCopyPrivateKeyClick(object? sender, RoutedEventArgs e)
     {
-        if (DataContext is not MainViewModel vm)
-        {
-            return;
-        }
-
+        if (DataContext is not MainViewModel vm) return;
         try
         {
             var clipboard = TopLevel.GetTopLevel(this)?.Clipboard;
             if (clipboard != null && !string.IsNullOrEmpty(vm.CurrentPrivateKeyBase64))
             {
                 await clipboard.SetTextAsync(vm.CurrentPrivateKeyBase64);
-                vm.StatusBanner = "Copied Ed25519 private key backup to clipboard — keep it secret!";
+                vm.StatusBanner = "Copied Ed25519 private key backup to clipboard.";
             }
             else
             {
@@ -179,11 +285,7 @@ public partial class MainView : UserControl
 
     private async void OnChooseAvatarClick(object? sender, RoutedEventArgs e)
     {
-        if (DataContext is not MainViewModel vm)
-        {
-            return;
-        }
-
+        if (DataContext is not MainViewModel vm) return;
         try
         {
             var storage = TopLevel.GetTopLevel(this)?.StorageProvider;
@@ -195,7 +297,7 @@ public partial class MainView : UserControl
 
             var picked = await storage.OpenFilePickerAsync(new FilePickerOpenOptions
             {
-                Title = "Choose Avatar Image",
+                Title = "Select Image",
                 AllowMultiple = false,
                 FileTypeFilter =
                 [
@@ -206,13 +308,10 @@ public partial class MainView : UserControl
                 ]
             });
 
-            if (picked.Count == 0)
-            {
-                return;
-            }
+            if (picked.Count == 0) return;
 
             await using var stream = await picked[0].OpenReadAsync();
-            using var ms = new System.IO.MemoryStream();
+            using var ms = new MemoryStream();
             await stream.CopyToAsync(ms);
             vm.SetLocalAvatarBytes(ms.ToArray());
         }
@@ -239,6 +338,14 @@ public partial class MainView : UserControl
         }
     }
 
+    private void OnMemosGridDoubleTapped(object? sender, TappedEventArgs e)
+    {
+        if (DataContext is MainViewModel vm && vm.SelectedMemo != null)
+        {
+            vm.OpenMemoWindowCommand.Execute(vm.SelectedMemo);
+        }
+    }
+
     private void OnTransfersGridDoubleTapped(object? sender, TappedEventArgs e)
     {
         if (DataContext is MainViewModel vm && vm.SelectedTransfer != null)
@@ -247,19 +354,19 @@ public partial class MainView : UserControl
         }
     }
 
-    private void OnTrustedFriendsDoubleTapped(object? sender, TappedEventArgs e)
+    private void OnNetworksListDoubleTapped(object? sender, TappedEventArgs e)
     {
-        if (DataContext is MainViewModel vm && vm.SelectedTrustedPeer != null)
+        if (DataContext is MainViewModel vm && vm.SelectedNetworkItem != null)
         {
-            vm.OpenEditFriendDialogCommand.Execute(null);
+            vm.OpenEditNetworkDialogCommand.Execute(vm.SelectedNetworkItem);
         }
     }
 
-    private void OnUsersListDoubleTapped(object? sender, TappedEventArgs e)
+    private void OnEditNetworkFriendsDoubleTapped(object? sender, TappedEventArgs e)
     {
-        if (DataContext is MainViewModel vm)
+        if (DataContext is MainViewModel vm && vm.SelectedEditNetworkPeer != null)
         {
-            vm.OpenDirectMessageCommand.Execute(null);
+            vm.OpenEditFriendFromEditNetworkCommand.Execute(vm.SelectedEditNetworkPeer);
         }
     }
 

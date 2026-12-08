@@ -274,7 +274,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         IsJoinChatDialogOpen ||
         IsPreferencesDialogOpen ||
         IsAboutDialogOpen ||
-        IsAnyParityDialogOpen;
+        IsAnyParityDialogOpen ||
+        IsAnyClassicDialogOpen;
     public bool HasActiveConversation => !IsShowingChatroomList && SelectedConversation != null;
 
     public bool HasSelectedPeer => (SelectedMapNode ?? SelectedPeer?.NodeRef) != null;
@@ -385,12 +386,18 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(IsMemosSelected));
         OnPropertyChanged(nameof(IsFileBrowserSelected));
         OnPropertyChanged(nameof(IsFileSearchSelected));
+        OnPropertyChanged(nameof(IsNewSearchPageVisible));
+        OnPropertyChanged(nameof(IsSearchResultsPageVisible));
         OnPropertyChanged(nameof(IsTransfersSelected));
         OnPropertyChanged(nameof(IsConnectionsSelected));
         OnPropertyChanged(nameof(IsPacketInspectorSelected));
         OnPropertyChanged(nameof(IsSettingsSelected));
         MarkConversationReadIfVisible(SelectedConversation);
+        RefreshClassicSidebarCounts();
     }
+
+    partial void OnJoinRoomNameChanged(string value) => OnPropertyChanged(nameof(CanJoinChatroom));
+    partial void OnJoinRoomPasswordChanged(string value) => OnPropertyChanged(nameof(CanJoinChatroom));
 
     partial void OnIsConnectDialogOpenChanged(bool value) => OnPropertyChanged(nameof(IsAnyDialogOpen));
     partial void OnIsPostMemoDialogOpenChanged(bool value) => OnPropertyChanged(nameof(IsAnyDialogOpen));
@@ -840,10 +847,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         var entry = new AppLogEntry(DateTime.Now.ToString("HH:mm:ss"), level.ToString(), message);
         RunOnUi(() =>
         {
-            AppLogs.Insert(0, entry);
+            AppLogs.Add(entry);
             while (AppLogs.Count > MaxAppLogs)
             {
-                AppLogs.RemoveAt(AppLogs.Count - 1);
+                AppLogs.RemoveAt(0);
             }
         });
     }
@@ -865,19 +872,49 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     private void UpdateStatusSummary()
     {
-        var net = SelectedNetwork;
-        if (net == null)
+        if (MeshCore.Networks.Length == 0)
         {
-            StatusSummary = "No networks configured";
+            StatusSummary = "You are not connected to anybody.";
+            RefreshClassicSidebarCounts();
             return;
         }
 
-        var users = net.Nodes.Count;
-        var totalFiles = net.CountTotalSharedFiles();
-        var totalBytes = net.CountTotalSharedBytes();
-        var links = net.ReadyLocalConnections.Length;
-        var multiPrefix = MeshCore.Networks.Length > 1 ? $"[{MeshCore.Networks.Length} networks] " : string.Empty;
-        StatusSummary = $"{multiPrefix}{net.NetworkName}: {users} user{(users == 1 ? "" : "s")} online ({links} direct link{(links == 1 ? "" : "s")}) • {totalFiles:N0} files shared ({TransferItemViewModel.FormatBytes(totalBytes)})";
+        int totalConnections = 0;
+        var seenNodeIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        long totalFiles = 0;
+        long totalBytes = 0;
+
+        foreach (var net in MeshCore.Networks)
+        {
+            totalConnections += net.ReadyLocalConnections.Length;
+            foreach (var node in net.Nodes.Values)
+            {
+                if (seenNodeIds.Add(node.NodeID))
+                {
+                    totalFiles += node.Files;
+                    totalBytes += node.Bytes;
+                }
+            }
+        }
+
+        if (totalConnections == 0)
+        {
+            StatusSummary = "You are not connected to anybody.";
+        }
+        else
+        {
+            var friendWord = totalConnections == 1 ? "1 friend" : $"{totalConnections} friends";
+            if (seenNodeIds.Count > 1)
+            {
+                StatusSummary = $"You are connected to {friendWord}. There are a total of {seenNodeIds.Count} people and {totalFiles:N0} files ({TransferItemViewModel.FormatBytes(totalBytes)}) available.";
+            }
+            else
+            {
+                StatusSummary = $"You are connected to {friendWord}.";
+            }
+        }
+
+        RefreshClassicSidebarCounts();
     }
 
     private void RebuildNetworkScopedLists()
@@ -929,14 +966,16 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     {
         var previousId = SelectedMemo?.Id;
         Memos.Clear();
-        if (SelectedNetwork == null)
-        {
-            return;
-        }
 
-        foreach (var memo in SelectedNetwork.Memos.OrderByDescending(m => m.CreatedOn))
+        var allMemos = MeshCore.Networks
+            .SelectMany(n => n.Memos.Select(m => (Network: n, Memo: m)))
+            .OrderByDescending(x => x.Memo.CreatedOn);
+
+        foreach (var (net, memo) in allMemos)
         {
             var valid = memo.Verify();
+            var isMine = MeshCore.IsLocalNode(memo.Node);
+            var isTrusted = isMine || (memo.Node != null && net.TrustedNodes.ContainsKey(memo.Node.NodeID));
             Memos.Add(new MemoItemViewModel(
                 memo.ID ?? string.Empty,
                 memo.Subject ?? "(No Subject)",
@@ -946,9 +985,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 memo.Text ?? string.Empty,
                 valid ? "Ed25519 Verified" : "Invalid Signature",
                 valid,
-                MeshCore.IsLocalNode(memo.Node),
-                SelectedNetwork.NetworkName,
-                memo));
+                isMine,
+                net.NetworkName,
+                memo,
+                IsUnread: memo.Unread,
+                HasAttachments: false,
+                IsTrustedAuthor: isTrusted));
         }
 
         if (!string.IsNullOrEmpty(previousId))
@@ -956,41 +998,75 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             SelectedMemo = Memos.FirstOrDefault(m => string.Equals(m.Id, previousId, StringComparison.Ordinal));
         }
         OnPropertyChanged(nameof(CanEditOrDeleteSelectedMemo));
+        RefreshClassicSidebarCounts();
     }
 
     private void RebuildConnections()
     {
         var previousConn = SelectedConnection?.ConnectionRef;
+        var previousActiveIds = ActiveConnections
+            .Where(c => !c.IsDisconnected && c.ConnectionRef != null)
+            .ToList();
+
         ActiveConnections.Clear();
-        if (SelectedNetwork == null)
+        var liveKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var net in MeshCore.Networks)
         {
-            return;
+            foreach (var conn in net.LocalConnections)
+            {
+                var remoteNick = conn.NodeRemote?.NickName ?? conn.RemoteNodeInfo?.Identifier ?? "Handshaking...";
+                var remoteId = conn.NodeRemote?.NodeID ?? conn.RemoteNodeInfo?.NodeId ?? string.Empty;
+                var transportFriendly = conn.Transport is WebRtcTransport ? "WebRTC" : "TCP";
+                var addrDisplay = $"{conn.RemoteAddress ?? "unknown"} ({transportFriendly})";
+                var latencyText = conn.Latency > 0 ? $"{conn.Latency:0} ms" : "-";
+                var info = $"{remoteNick} on {net.NetworkName}, {conn.ConnectionState}, {latencyText}";
+                var key = $"{net.NetworkName}|{remoteId}|{conn.RemoteAddress}";
+                liveKeys.Add(key);
+
+                ActiveConnections.Add(new ConnectionItemViewModel(
+                    remoteNick,
+                    remoteId,
+                    addrDisplay,
+                    "Node Connection",
+                    conn.Incoming ? "Inbound" : "Outbound",
+                    conn.Incoming,
+                    conn.ConnectionState == ConnectionState.Ready ? "Connected" : conn.ConnectionState.ToString(),
+                    latencyText,
+                    info,
+                    conn,
+                    IsDisconnected: false,
+                    NetworkName: net.NetworkName));
+            }
         }
 
-        foreach (var conn in SelectedNetwork.LocalConnections)
+        // Preserve recently disconnected entries until deleted or cleared (classic ConnectionsPage behavior)
+        foreach (var old in previousActiveIds)
         {
-            var remoteNick = conn.NodeRemote?.NickName ?? conn.RemoteNodeInfo?.Identifier ?? "Handshaking…";
-            var remoteId = conn.NodeRemote?.NodeID ?? conn.RemoteNodeInfo?.NodeId ?? string.Empty;
-            var transportName = conn.Transport is WebRtcTransport ? "WebRTC DataChannel" : "TCP / X25519";
-            var latencyText = conn.Latency > 0 ? $"{conn.Latency:0} ms" : "-";
-            var info = $"{remoteNick} ({(conn.Incoming ? "Inbound" : "Outbound")}, {latencyText})";
-            ActiveConnections.Add(new ConnectionItemViewModel(
-                remoteNick,
-                remoteId,
-                conn.RemoteAddress ?? "unknown",
-                transportName,
-                conn.Incoming ? "Inbound" : "Outbound",
-                conn.Incoming,
-                conn.ConnectionState.ToString(),
-                latencyText,
-                info,
-                conn));
+            var oldKey = $"{old.NetworkName}|{old.RemoteNodeId}|{old.Address.Split(' ')[0]}";
+            if (!liveKeys.Contains(oldKey) &&
+                !disconnectedConnections.Any(d => string.Equals(d.RemoteNodeId, old.RemoteNodeId, StringComparison.OrdinalIgnoreCase) && d.Address == old.Address))
+            {
+                disconnectedConnections.Add(old with
+                {
+                    StateText = "Disconnected",
+                    IsDisconnected = true,
+                    ConnectionRef = null,
+                    InformationText = $"{old.RemoteNick} on {old.NetworkName}, Disconnected"
+                });
+            }
+        }
+
+        foreach (var disc in disconnectedConnections)
+        {
+            ActiveConnections.Add(disc);
         }
 
         if (previousConn != null)
         {
             SelectedConnection = ActiveConnections.FirstOrDefault(c => ReferenceEquals(c.ConnectionRef, previousConn));
         }
+        RefreshClassicSidebarCounts();
     }
 
     private void RebuildTrustedPeers()
@@ -1101,19 +1177,24 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         return item;
     }
 
-    private static void UpdateRoomConversationMembers(ChatConversationItem convo, ChatRoom room)
+    private void UpdateRoomConversationMembers(ChatConversationItem convo, ChatRoom room)
     {
         var displayTitle = room.Name.StartsWith('#') ? room.Name : $"#{room.Name}";
-        var members = room.Users.Values
-            .Select(n => n.NickName ?? ShortenId(n.NodeID))
-            .OrderBy(n => n, StringComparer.OrdinalIgnoreCase)
+        var orderedNodes = room.Users.Values
+            .OrderBy(n => n.NickName ?? n.NodeID, StringComparer.OrdinalIgnoreCase)
             .ToList();
         var netSuffix = convo.NetworkRef != null ? $" ({convo.NetworkRef.NetworkName})" : string.Empty;
-        convo.Subtitle = $"{members.Count} user{(members.Count == 1 ? "" : "s")} in {displayTitle}{netSuffix}";
+        convo.Subtitle = $"{orderedNodes.Count} user{(orderedNodes.Count == 1 ? "" : "s")} in {displayTitle}{netSuffix}";
         convo.RoomMembers.Clear();
-        foreach (var member in members)
+        convo.RoomMemberItems.Clear();
+        var net = convo.NetworkRef ?? SelectedNetwork;
+        foreach (var node in orderedNodes)
         {
-            convo.RoomMembers.Add(member);
+            convo.RoomMembers.Add(node.NickName ?? ShortenId(node.NodeID));
+            if (net != null)
+            {
+                convo.RoomMemberItems.Add(CreatePeerSummaryItem(net, node));
+            }
         }
     }
 
@@ -1144,6 +1225,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     [RelayCommand]
     private void SelectSection(int index)
     {
+        if (index == 4)
+        {
+            ShowSearchResultsView = false;
+        }
         SelectedSectionIndex = index;
     }
 
@@ -1152,7 +1237,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     {
         if (int.TryParse(indexText, out var idx))
         {
-            SelectedSectionIndex = idx;
+            SelectSection(idx);
         }
     }
 
@@ -1165,6 +1250,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         IsPreferencesDialogOpen = false;
         IsAboutDialogOpen = false;
         CloseParityDialogs();
+        CloseAllClassicDialogs();
     }
 
     [RelayCommand]
@@ -1173,7 +1259,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         CloseAllDialogs();
         RebuildTrustedPeers();
         GenerateInvite();
-        ShowNewFriendConnectSection = TrustedPeers.Count == 0;
+        ConnectDialogNetwork = SelectedNetwork ?? MeshCore.Networks.FirstOrDefault();
+        ConnectDialogDropdownPeer = null;
+        ConnectToInput = string.Empty;
+        RebuildConnectDialogPeers();
         IsConnectDialogOpen = true;
     }
 
@@ -1182,8 +1271,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     {
         CloseAllDialogs();
         editingMemoRef = null;
-        MemoDialogTitle = "Post Memo";
-        MemoDialogSubmitLabel = "Post Signed Memo";
+        MemoDialogTitle = "Post New Memo";
+        MemoDialogSubmitLabel = "Post";
+        MemoPostNetwork = SelectedNetwork ?? MeshCore.Networks.FirstOrDefault();
         NewMemoSubject = string.Empty;
         NewMemoText = string.Empty;
         IsPostMemoDialogOpen = true;
@@ -1193,6 +1283,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     private void OpenJoinChatDialog()
     {
         CloseAllDialogs();
+        JoinChatNetwork = SelectedNetwork ?? MeshCore.Networks.FirstOrDefault();
+        JoinRoomName = "#";
+        JoinRoomPassword = string.Empty;
+        JoinRoomIsPasswordProtected = false;
+        RebuildJoinDialogExistingRooms();
+        OnPropertyChanged(nameof(CanJoinChatroom));
         IsJoinChatDialogOpen = true;
     }
 
@@ -1201,7 +1297,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     {
         CloseAllDialogs();
         LoadSettingsFields();
+        RebuildAutoConnectFriends();
+        OnPropertyChanged(nameof(FormattedLocalFingerprint));
         IsPreferencesDialogOpen = true;
+        _ = RefreshConnectionStatusAsync();
     }
 
     [RelayCommand]
@@ -1257,12 +1356,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         {
             if (room.HasPassword)
             {
-                CloseAllDialogs();
-                SelectedNetwork = net;
-                JoinRoomName = room.Name;
-                JoinRoomPassword = string.Empty;
-                IsJoinChatDialogOpen = true;
-                StatusBanner = $"Enter password to join protected room {room.Name}.";
+                OpenChatRoomPasswordDialog(SelectedChatRoomEntry);
                 return;
             }
 
@@ -1518,6 +1612,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     [RelayCommand]
     private void ApplyTrustedPeerPermissions()
     {
+        if (TryFinalizePendingNewFriend())
+        {
+            return;
+        }
+
         var target = SelectedTrustedPeer;
         if (SelectedNetwork == null || target == null)
         {
@@ -1533,6 +1632,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             target.TrustedRef.AllowNetworkInfo = SelectedTrustedAllowNetworkInfo;
             Settings.SyncNetworkInfoAndSave(MeshCore);
             RebuildTrustedPeers();
+            RebuildEditNetworkTrustedPeers();
+            RebuildAutoConnectFriends();
             IsEditFriendDialogOpen = false;
             StatusBanner = $"Updated permissions for {target.Identifier}.";
         }
@@ -1566,7 +1667,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     [RelayCommand]
     private void JoinOrCreateChat()
     {
-        if (SelectedNetwork == null || string.IsNullOrWhiteSpace(JoinRoomName))
+        var targetNet = JoinChatNetwork ?? SelectedNetwork;
+        if (targetNet == null || string.IsNullOrWhiteSpace(JoinRoomName))
         {
             return;
         }
@@ -1583,27 +1685,29 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
         try
         {
-            var existingRoom = SelectedNetwork.ChatRooms.FirstOrDefault(r =>
+            var existingRoom = targetNet.ChatRooms.FirstOrDefault(r =>
                 string.Equals(r.Id, expectedRoomId, StringComparison.OrdinalIgnoreCase));
             if (existingRoom == null || !existingRoom.InRoom)
             {
-                SelectedNetwork.JoinOrCreateChat(roomName, password);
+                targetNet.JoinOrCreateChat(roomName, password);
             }
 
             RebuildChatRooms();
-            var room = SelectedNetwork.ChatRooms.FirstOrDefault(r =>
+            var room = targetNet.ChatRooms.FirstOrDefault(r =>
                 string.Equals(r.Id, expectedRoomId, StringComparison.OrdinalIgnoreCase))
-                ?? SelectedNetwork.ChatRooms.FirstOrDefault(r =>
+                ?? targetNet.ChatRooms.FirstOrDefault(r =>
                     string.Equals(r.Name, roomName, StringComparison.OrdinalIgnoreCase));
 
             if (room != null)
             {
-                SelectedConversation = EnsureRoomConversation(room, SelectedNetwork);
+                SelectedConversation = EnsureRoomConversation(room, targetNet);
                 IsShowingChatroomList = false;
             }
             JoinRoomPassword = string.Empty;
+            JoinRoomIsPasswordProtected = false;
             IsJoinChatDialogOpen = false;
             SelectedSectionIndex = 1;
+            RefreshClassicSidebarCounts();
             StatusBanner = $"Joined chatroom {roomName}.";
         }
         catch (Exception ex)
@@ -1659,27 +1763,34 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
 
         var text = ChatMessageText.Trim();
+        var isAction = text.StartsWith("/me ", StringComparison.OrdinalIgnoreCase);
+        var displayText = isAction ? text[4..].Trim() : text;
+        var timeText = DateTime.Now.ToString("h:mm tt");
         try
         {
             if (SelectedConversation.RoomRef != null)
             {
                 net.SendChatMessage(SelectedConversation.RoomRef, text);
                 SelectedConversation.Messages.Add(new ChatMessageEntry(
-                    DateTime.Now.ToString("HH:mm:ss"),
+                    timeText,
                     Settings.NickName,
                     MeshCore.MyNodeID,
-                    text,
-                    IsLocal: true));
+                    displayText,
+                    IsLocal: true,
+                    IsSystem: false,
+                    IsAction: isAction));
             }
             else if (SelectedConversation.DirectNodeRef != null)
             {
                 net.SendPrivateMessage(SelectedConversation.DirectNodeRef, text);
                 SelectedConversation.Messages.Add(new ChatMessageEntry(
-                    DateTime.Now.ToString("HH:mm:ss"),
+                    timeText,
                     Settings.NickName,
                     MeshCore.MyNodeID,
-                    text,
-                    IsLocal: true));
+                    displayText,
+                    IsLocal: true,
+                    IsSystem: false,
+                    IsAction: isAction));
             }
 
             ChatMessageText = string.Empty;
@@ -1693,7 +1804,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     [RelayCommand]
     private void PostMemo()
     {
-        if (SelectedNetwork == null || string.IsNullOrWhiteSpace(NewMemoSubject) || string.IsNullOrWhiteSpace(NewMemoText))
+        var targetNet = MemoPostNetwork ?? SelectedNetwork;
+        if (targetNet == null || string.IsNullOrWhiteSpace(NewMemoSubject) || string.IsNullOrWhiteSpace(NewMemoText))
         {
             StatusBanner = "Enter both memo subject and message.";
             return;
@@ -1716,24 +1828,24 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 SelectedMemo = Memos.FirstOrDefault(m => string.Equals(m.Id, targetMemo.ID, StringComparison.Ordinal))
                     ?? Memos.FirstOrDefault();
                 SelectedSectionIndex = 2;
-                StatusBanner = "Updated and re-signed memo.";
+                StatusBanner = "Your memo has been updated.";
                 return;
             }
 
-            var memo = new Memo(SelectedNetwork)
+            var memo = new Memo(targetNet)
             {
                 Subject = NewMemoSubject.Trim(),
                 Text = NewMemoText.Trim()
             };
             memo.Sign();
-            SelectedNetwork.PostMemo(memo);
+            targetNet.PostMemo(memo);
             NewMemoSubject = string.Empty;
             NewMemoText = string.Empty;
             IsPostMemoDialogOpen = false;
             RebuildMemos();
             SelectedMemo = Memos.FirstOrDefault();
             SelectedSectionIndex = 2;
-            StatusBanner = "Signed and posted memo to mesh.";
+            StatusBanner = "Your memo has been posted.";
         }
         catch (Exception ex)
         {
@@ -1854,15 +1966,20 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 foreach (var dir in directory.Directories.OrderBy(d => d.Name))
                 {
                     var label = FriendlyDirectoryName(dir.Name);
+                    var (iconKind, avatarBmp) = ResolveDirectoryIcon(dir);
+                    var itemCount = dir.DirectoryCount + dir.FileCount;
+                    var sizeText = itemCount > 0 ? $"{itemCount} {(itemCount == 1 ? "item" : "items")}" : string.Empty;
                     BrowseItems.Add(new FileBrowserItemViewModel(
                         label,
                         dir.FullPath,
-                        $"{dir.DirectoryCount} folders, {dir.FileCount} files",
+                        sizeText,
                         "Folder",
                         true,
                         string.Empty,
                         dir,
-                        null));
+                        null,
+                        iconKind,
+                        avatarBmp));
                 }
 
                 foreach (var file in directory.Files.OrderBy(f => f.Name))
@@ -1875,10 +1992,32 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                         false,
                         file.InfoHash ?? string.Empty,
                         null,
-                        file));
+                        file,
+                        "File",
+                        null));
                 }
             });
         });
+    }
+
+    private (string IconKind, global::Avalonia.Media.Imaging.Bitmap? Avatar) ResolveDirectoryIcon(IDirectory dir)
+    {
+        if (string.Equals(dir.Name, "local", StringComparison.OrdinalIgnoreCase))
+        {
+            return ("Node", GetAvatarBitmap(MeshCore.MyNodeID));
+        }
+        foreach (var net in MeshCore.Networks)
+        {
+            if (string.Equals(net.NetworkID, dir.Name, StringComparison.OrdinalIgnoreCase))
+            {
+                return ("Network", null);
+            }
+            if (net.Nodes.TryGetValue(dir.Name, out var node))
+            {
+                return ("Node", GetAvatarBitmap(node.NodeID));
+            }
+        }
+        return ("Folder", null);
     }
 
     private string FriendlyDirectoryName(string raw)
@@ -1904,14 +2043,29 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     private void RebuildBreadcrumbs(string cleanPath)
     {
         BrowseBreadcrumbs.Clear();
-        BrowseBreadcrumbs.Add(new BreadcrumbSegment("Networks", "/"));
-
         var parts = cleanPath.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        BrowseBreadcrumbs.Add(new BreadcrumbSegment("Home", "/", "Home", IsLast: parts.Length == 0));
+
         var built = string.Empty;
-        foreach (var part in parts)
+        for (int i = 0; i < parts.Length; i++)
         {
+            var part = parts[i];
             built += "/" + part;
-            BrowseBreadcrumbs.Add(new BreadcrumbSegment(FriendlyDirectoryName(part), built));
+            var isLast = i == parts.Length - 1;
+            var iconKind = "Folder";
+            if (string.Equals(part, "local", StringComparison.OrdinalIgnoreCase))
+            {
+                iconKind = "Node";
+            }
+            else if (MeshCore.Networks.Any(n => string.Equals(n.NetworkID, part, StringComparison.OrdinalIgnoreCase)))
+            {
+                iconKind = "Network";
+            }
+            else if (MeshCore.Networks.Any(n => n.Nodes.ContainsKey(part)))
+            {
+                iconKind = "Node";
+            }
+            BrowseBreadcrumbs.Add(new BreadcrumbSegment(FriendlyDirectoryName(part), built, iconKind, isLast));
         }
     }
 
@@ -1923,7 +2077,18 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             return;
         }
         SearchQuery = ToolbarSearchText.Trim();
+        ToolbarSearchText = string.Empty;
+        if (ToolbarSearchNetworkFilter != null)
+        {
+            SelectedNetwork = ToolbarSearchNetworkFilter;
+            SelectedSearchScope = "Selected Network";
+        }
+        else
+        {
+            SelectedSearchScope = "All Networks";
+        }
         SelectedSectionIndex = 4;
+        ShowSearchResultsView = true;
         RunSearch();
     }
 
@@ -1953,10 +2118,20 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         {
             ActiveSearches.Remove(existing);
         }
-        ActiveSearches.Insert(0, new ActiveSearchSidebarItem(query, query, activeSearch));
+        for (int i = 0; i < ActiveSearches.Count; i++)
+        {
+            if (ActiveSearches[i].IsSelected)
+            {
+                ActiveSearches[i] = ActiveSearches[i] with { IsSelected = false };
+            }
+        }
+        ActiveSearches.Insert(0, new ActiveSearchSidebarItem(query, query, activeSearch, 0, IsSelected: true));
+        ShowSearchResultsView = true;
+        SelectedSearchCategoryKey = "All";
+        RebuildSearchCategories();
         StatusBanner = scopeNetworkId == null
-            ? $"Searching all networks for '{query}'…"
-            : $"Searching {SelectedNetwork?.NetworkName} for '{query}'…";
+            ? $"Searching all networks for '{query}'..."
+            : $"Searching {SelectedNetwork?.NetworkName} for '{query}'...";
     }
 
     [RelayCommand]
@@ -1976,8 +2151,19 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             activeSearch.NewResults += OnSearchNewResults;
         }
 
+        for (int i = 0; i < ActiveSearches.Count; i++)
+        {
+            var isTarget = ReferenceEquals(ActiveSearches[i].SearchRef, item.SearchRef);
+            if (ActiveSearches[i].IsSelected != isTarget)
+            {
+                ActiveSearches[i] = ActiveSearches[i] with { IsSelected = isTarget };
+            }
+        }
+
         SearchQuery = item.Query;
         SelectedSectionIndex = 4;
+        ShowSearchResultsView = true;
+        RebuildSearchCategories();
         RefreshFilteredSearchResults();
     }
 
@@ -2015,8 +2201,13 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             if (idx >= 0)
             {
                 var old = ActiveSearches[idx];
-                ActiveSearches[idx] = old with { DisplayLabel = $"{old.Query} ({search.Results.Count})" };
+                ActiveSearches[idx] = old with
+                {
+                    DisplayLabel = old.Query,
+                    ResultCount = search.Results.Count
+                };
             }
+            RebuildSearchCategories();
         });
     }
 

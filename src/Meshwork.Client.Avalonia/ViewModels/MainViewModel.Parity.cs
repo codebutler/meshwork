@@ -457,13 +457,29 @@ public sealed partial class MainViewModel
             : node.IsConnectedLocally
                 ? "Direct Peer"
                 : "Mesh Hop";
-        var stats = node.Files > 0
-            ? $"{node.Files:N0} Files ({TransferItemViewModel.FormatBytes(node.Bytes)})"
-            : (isLocal || node.FinishedKeyExchange ? "No shared files" : "Handshaking…");
+        var isTrusted = isLocal || net.TrustedNodes.ContainsKey(node.NodeID);
+        string stats;
+        if (!isLocal && !isTrusted)
+        {
+            stats = "Untrusted Node";
+        }
+        else if (!isLocal && !node.FinishedKeyExchange)
+        {
+            stats = "Creating encrypted session...";
+        }
+        else if (node.Files > 0)
+        {
+            stats = $"{node.Files:N0} Files ({TransferItemViewModel.FormatBytes(node.Bytes)})";
+        }
+        else
+        {
+            stats = "No shared files";
+        }
         var ep = node.FirstConnectableDestination?.ToString() ?? (node.Verified ? "Verified" : "Untrusted");
+        var isSelected = SelectedMapNode != null && string.Equals(SelectedMapNode.NodeID, node.NodeID, StringComparison.OrdinalIgnoreCase);
         return new PeerSummaryItem(
             node.NodeID,
-            isLocal ? $"{node.NickName} (You)" : (node.NickName ?? ShortenId(node.NodeID)),
+            node.NickName ?? ShortenId(node.NodeID),
             status,
             ep,
             stats,
@@ -471,7 +487,8 @@ public sealed partial class MainViewModel
             node.IsConnectedLocally,
             node,
             net,
-            GetAvatarBitmap(node.NodeID));
+            GetAvatarBitmap(node.NodeID),
+            isSelected);
     }
 
     [RelayCommand]
@@ -736,23 +753,32 @@ public sealed partial class MainViewModel
         }
 
         CloseAllDialogs();
+        InvitableChatRooms.Clear();
+        foreach (var joinedRoom in net.ChatRooms.Where(r => r.InRoom).OrderBy(r => r.Name, StringComparer.OrdinalIgnoreCase))
+        {
+            InvitableChatRooms.Add(joinedRoom);
+        }
+        InviteChatTargetRoom = InvitableChatRooms.FirstOrDefault(r => ReferenceEquals(r, room)) ?? room;
         InviteChatTargetPeer = InvitablePeers.FirstOrDefault();
-        InviteChatMessageInput = $"Join me in {room.Name}!";
+        InviteChatMessageInput = string.Empty;
+        InviteChatIncludePassword = false;
+        OnPropertyChanged(nameof(InviteRoomHasPassword));
+        OnPropertyChanged(nameof(CanSendChatInvitation));
         IsInviteToChatDialogOpen = true;
     }
 
     [RelayCommand]
     private void SendChatInvitation()
     {
-        var convo = SelectedConversation;
+        var targetRoom = InviteChatTargetRoom ?? SelectedConversation?.RoomRef;
         var target = InviteChatTargetPeer;
-        if (convo?.RoomRef == null || target == null)
+        if (targetRoom == null || target == null)
         {
-            StatusBanner = "Select a friend to invite.";
+            StatusBanner = "Select a friend and chatroom to invite.";
             return;
         }
 
-        var net = convo.NetworkRef ?? SelectedNetwork;
+        var net = SelectedConversation?.NetworkRef ?? target.NetworkRef ?? SelectedNetwork;
         if (net == null)
         {
             return;
@@ -760,13 +786,17 @@ public sealed partial class MainViewModel
 
         try
         {
+            // Classic security parity: ONLY include room password if user explicitly checked "Include password in invitation"
+            var passwordToSend = targetRoom.HasPassword && InviteChatIncludePassword
+                ? (targetRoom.Password ?? string.Empty)
+                : string.Empty;
             net.SendChatInvitation(
                 target.NodeRef,
-                convo.RoomRef,
+                targetRoom,
                 InviteChatMessageInput?.Trim() ?? string.Empty,
-                convo.RoomRef.Password ?? string.Empty);
+                passwordToSend);
             IsInviteToChatDialogOpen = false;
-            StatusBanner = $"Invited {target.NickName} to {convo.RoomRef.Name}.";
+            StatusBanner = $"Invited {target.NickName} to {targetRoom.Name}.";
         }
         catch (Exception ex)
         {
@@ -783,7 +813,7 @@ public sealed partial class MainViewModel
             room?.Name ?? invitation.RoomName ?? "#chat",
             inviteFrom?.NickName ?? ShortenId(inviteFrom?.NodeID),
             network.NetworkName,
-            string.IsNullOrWhiteSpace(invitation.Message) ? "You have been invited to join this chatroom." : invitation.Message,
+            invitation.Message?.Trim() ?? string.Empty,
             invitation.Password ?? string.Empty,
             room?.HasPassword == true || !string.IsNullOrEmpty(invitation.Password));
 
@@ -805,6 +835,8 @@ public sealed partial class MainViewModel
 
         ActiveChatInvite = pendingChatInvites.Dequeue();
         AcceptChatInvitePassword = ActiveChatInvite.SuggestedPassword;
+        ShowChatInvitePassword = false;
+        OnPropertyChanged(nameof(CanAcceptPendingChatInvite));
         IsChatInviteDialogOpen = true;
     }
 
@@ -873,13 +905,18 @@ public sealed partial class MainViewModel
             nodeId = args.Node?.NodeID ?? rawKey;
         }
 
+        var connText = args.Connection != null
+            ? $"{args.Connection.RemoteAddress ?? "Peer"} ({(args.Connection.Incoming ? "Incoming" : "Outgoing")})"
+            : string.Empty;
+
         var item = new PendingIncomingKeyViewModel(
             network,
             nick,
             nodeId,
             rawKey,
             network.NetworkName,
-            args.Node);
+            args.Node,
+            connText);
 
         pendingIncomingKeys.Enqueue(item);
         if (!IsAcceptKeyDialogOpen)
@@ -892,6 +929,7 @@ public sealed partial class MainViewModel
     {
         if (pendingIncomingKeys.Count == 0)
         {
+            StopAcceptKeyCountdown();
             ActiveIncomingKey = null;
             IsAcceptKeyDialogOpen = false;
             return;
@@ -899,6 +937,7 @@ public sealed partial class MainViewModel
 
         ActiveIncomingKey = pendingIncomingKeys.Dequeue();
         IsAcceptKeyDialogOpen = true;
+        StartAcceptKeyCountdown();
     }
 
     [RelayCommand]
@@ -1059,7 +1098,7 @@ public sealed partial class MainViewModel
             ? string.Join(", ", dests.Select(d => d.ToString()))
             : "Serverless WebRTC / Relay";
 
-        return new UserInfoViewModel(
+        var info = new UserInfoViewModel(
             node,
             net,
             GetAvatarBitmap(node.NodeID),
@@ -1077,6 +1116,20 @@ public sealed partial class MainViewModel
             destinationsText,
             isLocal,
             !isLocal && !node.IsConnectedLocally);
+
+        if (dests != null)
+        {
+            foreach (var d in dests)
+            {
+                info.AddressRows.Add(new AddressRowViewModel(
+                    d.FriendlyTypeName ?? d.GetType().Name,
+                    d.ToString() ?? string.Empty,
+                    "Yes",
+                    d.IsExternal ? "Yes" : "No",
+                    d.CanConnect ? "Yes" : "No"));
+            }
+        }
+        return info;
     }
 
     // ------------------------------------------------------------------
@@ -1161,7 +1214,7 @@ public sealed partial class MainViewModel
         var vm = new FilePropertiesViewModel
         {
             Name = file.Name ?? "-",
-            FullPath = file.FullPath ?? "-",
+            FullPath = file is RemoteFile rf ? (rf.RemoteFullPath ?? rf.FullPath ?? "-") : (file.FullPath ?? "-"),
             SizeText = TransferItemViewModel.FormatBytes(file.Size),
             ExactBytesText = $"{file.Size:N0} bytes",
             FileTypeText = SharedFileListing.ClassifyFileType(file.Name).ToString(),
@@ -1170,8 +1223,22 @@ public sealed partial class MainViewModel
             PieceInfoText = file.PieceLength > 0
                 ? $"{file.Pieces?.Length ?? 0} piece(s) × {TransferItemViewModel.FormatBytes(file.PieceLength)}"
                 : "Not hashed yet",
-            SourceText = source
+            SourceText = file is RemoteFile rfile ? $"{rfile.Node.NickName} ({rfile.Node.NodeID})" : source,
+            FileRef = file,
+            CanFetchPieces = file is RemoteFile && (file.Pieces == null || file.Pieces.Length == 0)
         };
+
+        if (file.Pieces != null && file.Pieces.Length > 0)
+        {
+            foreach (var p in file.Pieces)
+            {
+                vm.PieceHashes.Add(p);
+            }
+        }
+        else if (file is LocalFile)
+        {
+            vm.PieceHashes.Add("Hashing, please wait...");
+        }
 
         if (file.Metadata != null)
         {
@@ -1209,26 +1276,36 @@ public sealed partial class MainViewModel
     {
         if (!string.Equals(SelectedSearchFileType, "All Types", StringComparison.OrdinalIgnoreCase))
         {
-            if (result.Type == SearchResultType.Directory)
+            if (string.Equals(SelectedSearchFileType, "Folders", StringComparison.OrdinalIgnoreCase))
             {
-                return false;
+                if (result.Type != SearchResultType.Directory)
+                {
+                    return false;
+                }
             }
-
-            var classified = result.FileListing != null && result.FileListing.Type != FileType.Other
-                ? result.FileListing.Type
-                : SharedFileListing.ClassifyFileType(result.Name);
-
-            var expected = SelectedSearchFileType switch
+            else
             {
-                "Audio" => FileType.Audio,
-                "Video" => FileType.Video,
-                "Images" => FileType.Image,
-                "Documents" => FileType.Document,
-                _ => FileType.Other
-            };
-            if (classified != expected)
-            {
-                return false;
+                if (result.Type == SearchResultType.Directory)
+                {
+                    return false;
+                }
+
+                var classified = result.FileListing != null && result.FileListing.Type != FileType.Other
+                    ? result.FileListing.Type
+                    : SharedFileListing.ClassifyFileType(result.Name);
+
+                var expected = SelectedSearchFileType switch
+                {
+                    "Audio" => FileType.Audio,
+                    "Video" => FileType.Video,
+                    "Images" => FileType.Image,
+                    "Documents" => FileType.Document,
+                    _ => FileType.Other
+                };
+                if (classified != expected)
+                {
+                    return false;
+                }
             }
         }
 
@@ -1268,16 +1345,23 @@ public sealed partial class MainViewModel
 
     private SearchResultItemViewModel CreateSearchResultViewModel(SearchResult r)
     {
+        var isFolder = r.Type == SearchResultType.Directory;
+        var sourceCount = !isFolder && !string.IsNullOrWhiteSpace(r.InfoHash) && activeSearch != null
+            ? activeSearch.Results.Count(other => string.Equals(other.InfoHash, r.InfoHash, StringComparison.OrdinalIgnoreCase))
+            : 1;
+        var sourcesText = isFolder ? string.Empty : (sourceCount == 1 ? "1 source" : $"{sourceCount} sources");
         return new SearchResultItemViewModel(
             r.Name,
             r.Node?.NickName ?? ShortenId(r.Node?.NodeID),
             r.Node?.Network?.NetworkName ?? SelectedNetwork?.NetworkName ?? string.Empty,
             r.Size >= 0 ? TransferItemViewModel.FormatBytes(r.Size) : "-",
             r.Size,
-            r.Type == SearchResultType.Directory ? "Folder" : SharedFileListing.ClassifyFileType(r.Name).ToString(),
+            isFolder ? "Folder" : SharedFileListing.ClassifyFileType(r.Name).ToString(),
             r.FullPath ?? string.Empty,
             r.InfoHash ?? string.Empty,
-            r);
+            r,
+            sourcesText,
+            isFolder);
     }
 
     private void RebuildSavedSearches()
@@ -1361,6 +1445,7 @@ public sealed partial class MainViewModel
         SearchQuery = item.Query;
         SelectedSearchScope = item.SearchRef.NetworkIds.Count == 0 ? "All Networks" : "Selected Network";
         SelectedSectionIndex = 4;
+        ShowSearchResultsView = true;
         RunSearch();
     }
 

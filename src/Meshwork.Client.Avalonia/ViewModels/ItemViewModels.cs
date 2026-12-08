@@ -13,15 +13,34 @@ namespace Meshwork.Client.Avalonia.ViewModels;
 
 public sealed record NavigationSectionItem(int Index, string Title, string Subtitle);
 
-public sealed record BreadcrumbSegment(string Label, string FullPath);
+public sealed record BreadcrumbSegment(
+    string Label,
+    string FullPath,
+    string IconKind = "Folder",
+    bool IsLast = false)
+{
+    public bool IsHome => IconKind == "Home";
+    public bool IsNetwork => IconKind == "Network";
+    public bool IsNode => IconKind == "Node";
+    public bool IsFolder => IconKind == "Folder";
+}
 
-public sealed record ActiveSearchSidebarItem(string Query, string DisplayLabel, FileSearch SearchRef);
+public sealed record ActiveSearchSidebarItem(
+    string Query,
+    string DisplayLabel,
+    FileSearch SearchRef,
+    int ResultCount = 0,
+    bool IsSelected = false)
+{
+    public string ResultCountText => ResultCount > 0 ? ResultCount.ToString("N0") : string.Empty;
+}
 
 public sealed record SavedSearchSidebarItem(
     string Name,
     string Query,
     string SummaryText,
-    FileSearch SearchRef);
+    FileSearch SearchRef,
+    bool IsSelected = false);
 
 public sealed record NetworkListItemViewModel(
     string NetworkId,
@@ -31,6 +50,7 @@ public sealed record NetworkListItemViewModel(
     Network NetworkRef)
 {
     public string SummaryText => $"{OnlineUsers} online • {TrustedCount} trusted";
+    public string ClassicLabel => $"{NetworkName} ({TrustedCount} {(TrustedCount == 1 ? "friend" : "friends")})";
 }
 
 public sealed class NetworkUserGroupViewModel
@@ -60,6 +80,8 @@ public sealed record ChatRoomListEntry(
     Network NetworkRef)
 {
     public string ProtectedText => HasPassword ? "Yes" : "No";
+    public string UsersLabel => UserCount == 1 ? "1 user" : $"{UserCount} users";
+    public string ContextActionLabel => InRoom ? $"Show {Name}" : $"Join {Name}";
 }
 
 public sealed record PeerSummaryItem(
@@ -72,9 +94,11 @@ public sealed record PeerSummaryItem(
     bool IsConnectedLocally,
     Node NodeRef,
     Network NetworkRef,
-    Bitmap? AvatarBitmap = null)
+    Bitmap? AvatarBitmap = null,
+    bool IsSelected = false)
 {
     public bool HasCustomAvatar => AvatarBitmap != null;
+    public string ClassicDisplayName => NodeRef?.NickName ?? NickName;
 }
 
 public sealed partial class ChatConversationItem : ObservableObject
@@ -107,6 +131,7 @@ public sealed partial class ChatConversationItem : ObservableObject
 
     public ObservableCollection<ChatMessageEntry> Messages { get; } = new();
     public ObservableCollection<string> RoomMembers { get; } = new();
+    public ObservableCollection<PeerSummaryItem> RoomMemberItems { get; } = new();
 }
 
 public sealed record ChatMessageEntry(
@@ -114,7 +139,19 @@ public sealed record ChatMessageEntry(
     string SenderNick,
     string SenderNodeId,
     string Text,
-    bool IsLocal);
+    bool IsLocal,
+    bool IsSystem = false,
+    bool IsAction = false)
+{
+    public string SenderColor => IsSystem
+        ? "#333333"
+        : (IsLocal ? "#00008B" : "#8B0000");
+
+    public string ClassicTimePrefix => $"({TimestampText}) ";
+    public string ClassicSenderPrefix => IsSystem
+        ? "*** "
+        : (IsAction ? $"* {SenderNick} " : $"{SenderNick}: ");
+}
 
 public sealed record MemoItemViewModel(
     string Id,
@@ -127,7 +164,17 @@ public sealed record MemoItemViewModel(
     bool SignatureValid,
     bool IsMine,
     string NetworkName,
-    Memo MemoRef);
+    Memo MemoRef,
+    bool IsUnread = false,
+    bool HasAttachments = false,
+    bool IsTrustedAuthor = true)
+{
+    public bool ShowSignatureBanner => !IsMine;
+    public string SignatureBannerTitle => SignatureValid && IsTrustedAuthor
+        ? "This memo has a valid digital signature."
+        : "Unable to verify digital signature (Node not trusted)";
+    public string SignedByLabel => $"{AuthorNick} ({AuthorNodeId})";
+}
 
 public sealed record FileBrowserItemViewModel(
     string Name,
@@ -137,7 +184,16 @@ public sealed record FileBrowserItemViewModel(
     bool IsDirectory,
     string InfoHash,
     IDirectory? DirectoryRef,
-    IFile? FileRef);
+    IFile? FileRef,
+    string IconKind = "File",
+    Bitmap? AvatarBitmap = null)
+{
+    public bool IsNetworkIcon => IconKind == "Network";
+    public bool IsNodeIcon => IconKind == "Node";
+    public bool IsFolderIcon => IconKind == "Folder";
+    public bool IsFileIcon => IconKind == "File";
+    public bool HasCustomAvatar => AvatarBitmap != null;
+}
 
 public sealed record SearchResultItemViewModel(
     string Name,
@@ -148,7 +204,20 @@ public sealed record SearchResultItemViewModel(
     string ItemType,
     string FullPath,
     string InfoHash,
-    SearchResult ResultRef);
+    SearchResult ResultRef,
+    string SourcesText = "1 source",
+    bool IsFolder = false);
+
+public sealed record SearchCategoryItemViewModel(
+    string Key,
+    string Label,
+    string IconUri,
+    int Count,
+    bool IsSelected = false)
+{
+    public string CountText => Count > 0 ? Count.ToString("N0") : string.Empty;
+    public bool IsAll => Key == "All";
+}
 
 public sealed record TransferPeerItemViewModel(
     string PeerNick,
@@ -157,10 +226,16 @@ public sealed record TransferPeerItemViewModel(
     string ProgressText,
     string DownSpeedText,
     string UpSpeedText,
-    string StatusDetail);
+    string StatusDetail,
+    double ProgressValue = 0)
+{
+    public string FullStatusText => string.IsNullOrWhiteSpace(StatusDetail) ? StatusText : $"{StatusText} {StatusDetail}";
+}
 
 public sealed partial class TransferItemViewModel : ObservableObject
 {
+    private readonly DateTime startedUtc = DateTime.UtcNow;
+
     public TransferItemViewModel(IFileTransfer transfer)
     {
         TransferRef = transfer;
@@ -209,6 +284,38 @@ public sealed partial class TransferItemViewModel : ObservableObject
     [ObservableProperty]
     private bool canOpenLocalFile;
 
+    [ObservableProperty]
+    private string statusColor = "#1E1E1E";
+
+    [ObservableProperty]
+    private string elapsedText = "00:00:00";
+
+    [ObservableProperty]
+    private string remainingText = "Unknown";
+
+    [ObservableProperty]
+    private string downloadedText = "0 B";
+
+    [ObservableProperty]
+    private string uploadedText = "0 B";
+
+    [ObservableProperty]
+    private string fileSizeText = "0 B";
+
+    [ObservableProperty]
+    private string progressLabel = "0%";
+
+    [ObservableProperty]
+    private string windowTitle = string.Empty;
+
+    [ObservableProperty]
+    private bool isPaused;
+
+    [ObservableProperty]
+    private bool canControl = true;
+
+    public string StatusFullText => string.IsNullOrWhiteSpace(StatusDetail) ? Status : $"{Status} - {StatusDetail}";
+
     public void RefreshFromModel()
     {
         Direction = TransferRef.Direction.ToString();
@@ -216,12 +323,57 @@ public sealed partial class TransferItemViewModel : ObservableObject
         Status = TransferRef.Status.ToString();
         StatusDetail = TransferRef.StatusDetail ?? string.Empty;
         ProgressPercent = Math.Clamp(TransferRef.Progress, 0, 100);
-        DownSpeedText = $"{FormatBytes((long)TransferRef.TotalDownloadSpeed)}/s";
-        UpSpeedText = $"{FormatBytes((long)TransferRef.TotalUploadSpeed)}/s";
-        SpeedSummary = $"DL {DownSpeedText} | UL {UpSpeedText}";
-        var transferredBytes = IsDownload ? (long)TransferRef.BytesDownloaded : (long)TransferRef.BytesUploaded;
+        IsPaused = TransferRef.Status == FileTransferStatus.Paused;
+        CanControl = TransferRef.Status != FileTransferStatus.Completed &&
+                     TransferRef.Status != FileTransferStatus.Canceled;
+
+        var isActive = TransferRef.Status == FileTransferStatus.Transfering;
+        DownSpeedText = isActive || TransferRef.TotalDownloadSpeed > 0 ? $"{FormatBytes((long)TransferRef.TotalDownloadSpeed)}/s" : string.Empty;
+        UpSpeedText = isActive || TransferRef.TotalUploadSpeed > 0 ? $"{FormatBytes((long)TransferRef.TotalUploadSpeed)}/s" : string.Empty;
+        SpeedSummary = $"DL {FormatBytes((long)TransferRef.TotalDownloadSpeed)}/s | UL {FormatBytes((long)TransferRef.TotalUploadSpeed)}/s";
+
+        var totalBytes = TransferRef.File?.Size ?? 0;
+        var dlBytes = (long)TransferRef.BytesDownloaded;
+        var ulBytes = (long)TransferRef.BytesUploaded;
+        FileSizeText = FormatBytes(totalBytes);
+        DownloadedText = FormatBytes(dlBytes);
+        UploadedText = FormatBytes(ulBytes);
+
+        var elapsed = DateTime.UtcNow - startedUtc;
+        ElapsedText = $"{(int)elapsed.TotalHours:00}:{elapsed.Minutes:00}:{elapsed.Seconds:00}";
+
+        if (isActive && IsDownload && TransferRef.TotalDownloadSpeed > 1 && totalBytes > dlBytes)
+        {
+            var secs = (double)(totalBytes - dlBytes) / (double)TransferRef.TotalDownloadSpeed;
+            var rem = TimeSpan.FromSeconds(Math.Min(secs, 86400 * 99));
+            RemainingText = $"{(int)rem.TotalHours:00}:{rem.Minutes:00}:{rem.Seconds:00}";
+        }
+        else if (TransferRef.Status == FileTransferStatus.Completed)
+        {
+            RemainingText = "00:00:00";
+        }
+        else
+        {
+            RemainingText = "Unknown";
+        }
+
+        var intPct = (int)Math.Round(ProgressPercent);
+        ProgressLabel = TransferRef.Progress < 0
+            ? $"({Status}...)"
+            : (isActive ? $"{intPct}%" : $"{Status} - {intPct}%");
+        WindowTitle = $"{(IsDownload ? "Downloading" : "Uploading")} {FileName} - {intPct}%";
+
+        StatusColor = TransferRef.Status switch
+        {
+            FileTransferStatus.Canceled or FileTransferStatus.Error => "#A40000",
+            FileTransferStatus.Completed => "#006400",
+            FileTransferStatus.Transfering => "#1E1E1E",
+            _ => "#9A6700"
+        };
+
+        var transferredBytes = IsDownload ? dlBytes : ulBytes;
         var peers = TransferRef.Peers ?? Array.Empty<IFileTransferPeer>();
-        PeerSummary = $"{peers.Length} peer(s) • {FormatBytes(transferredBytes)} / {FormatBytes(TransferRef.File?.Size ?? 0)}";
+        PeerSummary = $"{peers.Length} peer(s) • {FormatBytes(transferredBytes)} / {FormatBytes(totalBytes)}";
 
         var resolvedPath = TransferRef.CompletedFilePath;
         if (string.IsNullOrEmpty(resolvedPath) && TransferRef.File is LocalFile localFile)
@@ -236,15 +388,19 @@ public sealed partial class TransferItemViewModel : ObservableObject
         PeerRows.Clear();
         foreach (var peer in peers)
         {
+            var pVal = Math.Clamp(peer.Progress, 0, 100);
             PeerRows.Add(new TransferPeerItemViewModel(
                 peer.Node?.NickName ?? peer.Node?.NodeID ?? "Unknown",
                 peer.Network?.NetworkName ?? string.Empty,
                 peer.Status.ToString(),
-                $"{Math.Clamp(peer.Progress, 0, 100):0.0}%",
+                peer.Progress < 0 ? "Unknown" : $"{(int)Math.Round(pVal)}%",
                 $"{FormatBytes((long)peer.DownloadSpeed)}/s",
                 $"{FormatBytes((long)peer.UploadSpeed)}/s",
-                peer.StatusDetail ?? string.Empty));
+                peer.StatusDetail ?? string.Empty,
+                pVal));
         }
+
+        OnPropertyChanged(nameof(StatusFullText));
     }
 
     public static string FormatBytes(long bytes)
@@ -272,7 +428,14 @@ public sealed record ConnectionItemViewModel(
     string StateText,
     string LatencyText,
     string InformationText,
-    LocalNodeConnection ConnectionRef);
+    LocalNodeConnection? ConnectionRef,
+    bool IsDisconnected = false,
+    string NetworkName = "")
+{
+    public string StatusColor => IsDisconnected
+        ? "#A40000"
+        : (StateText is "Ready" or "Connected" ? "#006400" : "#9A6700");
+}
 
 public sealed record TrustedPeerItemViewModel(
     string Identifier,
@@ -317,9 +480,11 @@ public sealed record AppLogEntry(
         "Error" or "Fatal" => "#8B0000",
         "Warn" or "Warning" => "#B85C00",
         "Info" => "#006400",
-        "Debug" => "#1B4F9C",
+        "Debug" => "#00008B",
         _ => "#333333"
     };
+
+    public string FormattedLine => $"{Level} [{TimestampText}]: {Message}";
 }
 
 public sealed record PendingChatInviteViewModel(
@@ -331,7 +496,11 @@ public sealed record PendingChatInviteViewModel(
     string NetworkName,
     string Message,
     string SuggestedPassword,
-    bool HasPassword);
+    bool HasPassword)
+{
+    public bool HasMessage => !string.IsNullOrWhiteSpace(Message);
+    public bool HasSuggestedPassword => !string.IsNullOrWhiteSpace(SuggestedPassword);
+}
 
 public sealed record PendingIncomingKeyViewModel(
     Network NetworkRef,
@@ -339,7 +508,67 @@ public sealed record PendingIncomingKeyViewModel(
     string NodeId,
     string KeyText,
     string NetworkName,
-    Node? SourceNode);
+    Node? SourceNode,
+    string ConnectionText = "")
+{
+    public bool HasConnection => !string.IsNullOrWhiteSpace(ConnectionText);
+    public string FormattedFingerprint => FormatFingerprint(NodeId, 8);
+
+    public static string FormatFingerprint(string id, int groupsPerLine)
+    {
+        if (string.IsNullOrWhiteSpace(id)) return string.Empty;
+        var clean = id.Replace(" ", string.Empty).Replace("-", string.Empty).ToUpperInvariant();
+        var sb = new System.Text.StringBuilder();
+        int groupCount = 0;
+        for (int i = 0; i < clean.Length; i += 4)
+        {
+            if (groupCount > 0)
+            {
+                sb.Append(groupCount % groupsPerLine == 0 ? '\n' : ' ');
+            }
+            sb.Append(clean.Substring(i, Math.Min(4, clean.Length - i)));
+            groupCount++;
+        }
+        return sb.ToString();
+    }
+}
+
+public sealed record AddressRowViewModel(
+    string Protocol,
+    string AddressDetails,
+    string Supported,
+    string OpenExternally,
+    string Connectable);
+
+public sealed partial class AutoConnectFriendItemViewModel : ObservableObject
+{
+    public AutoConnectFriendItemViewModel(Network network, TrustedNodeInfo trusted, string destinationText)
+    {
+        NetworkRef = network;
+        TrustedRef = trusted;
+        NetworkName = network.NetworkName;
+        Identifier = trusted.Identifier;
+        NodeId = trusted.NodeId;
+        DestinationText = string.IsNullOrWhiteSpace(destinationText) ? "<unknown>" : destinationText;
+        isAutoConnect = trusted.AllowAutoConnect;
+    }
+
+    public Network NetworkRef { get; }
+    public TrustedNodeInfo TrustedRef { get; }
+    public string NetworkName { get; }
+    public string Identifier { get; }
+    public string NodeId { get; }
+    public string DestinationText { get; }
+    public string DisplayLine => $"{Identifier} ({NodeId[..Math.Min(12, NodeId.Length)]}) — {NetworkName}";
+
+    [ObservableProperty]
+    private bool isAutoConnect;
+
+    partial void OnIsAutoConnectChanged(bool value)
+    {
+        TrustedRef.AllowAutoConnect = value;
+    }
+}
 
 public sealed record UserInfoViewModel(
     Node NodeRef,
@@ -361,6 +590,10 @@ public sealed record UserInfoViewModel(
     bool CanConnect)
 {
     public bool HasCustomAvatar => AvatarBitmap != null;
+    public string FormattedFingerprint => PendingIncomingKeyViewModel.FormatFingerprint(NodeId, 4);
+    public string ClientName => string.IsNullOrWhiteSpace(NodeRef.ClientName) ? "Meshwork" : NodeRef.ClientName;
+    public string ClientVersion => string.IsNullOrWhiteSpace(NodeRef.ClientVersion) ? "3.0" : NodeRef.ClientVersion;
+    public ObservableCollection<AddressRowViewModel> AddressRows { get; } = new();
 }
 
 public sealed record FilePropertyEntry(string Key, string Value);
@@ -376,7 +609,11 @@ public sealed class FilePropertiesViewModel
     public string Sha1 { get; init; } = string.Empty;
     public string PieceInfoText { get; init; } = string.Empty;
     public string SourceText { get; init; } = string.Empty;
+    public IFile? FileRef { get; init; }
+    public bool CanFetchPieces { get; set; }
     public ObservableCollection<FilePropertyEntry> MetadataEntries { get; } = new();
+    public ObservableCollection<string> OtherSources { get; } = new();
+    public ObservableCollection<string> PieceHashes { get; } = new();
     public bool HasMetadata => MetadataEntries.Count > 0;
 }
 
