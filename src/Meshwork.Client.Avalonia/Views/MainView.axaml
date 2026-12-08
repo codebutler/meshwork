@@ -1700,7 +1700,7 @@
             </Border>
 
             <!-- 14. Classic PreferencesDialog ("Meshwork Preferences", 6 Classic Tabs) -->
-            <Border IsVisible="{Binding IsPreferencesDialogOpen}" Classes="dialogSurface" Width="640" MaxHeight="580" VerticalAlignment="Center" HorizontalAlignment="Center" Padding="14">
+            <Border IsVisible="{Binding IsPreferencesDialogOpen}" Classes="dialogSurface" Width="640" Height="500" VerticalAlignment="Center" HorizontalAlignment="Center" Padding="14">
                 <Grid RowDefinitions="Auto,*,Auto">
                     <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Margin="0,0,0,8">
                         <TextBlock Grid.Column="0" Text="Meshwork Preferences" FontSize="14" FontWeight="Bold" VerticalAlignment="Center" />
