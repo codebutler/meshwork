@@ -432,4 +432,70 @@ public class FeatureParityTests
         Assert.False(bobVm.IsEditFriendDialogOpen);
         Assert.False(bob.Network.TrustedNodes[alice.Core.MyNodeID].AllowProfile);
     }
+
+    [AvaloniaFact]
+    public void ClassicDialogFlowsAutoCloseClearStaleStateAndRespectMultiNetwork()
+    {
+        using var alice = new TestNodeHarness("FlowAlice", networkName: "NetOne");
+        using var vm = new MainViewModel(alice.Core, alice.Settings, alice.Core.AvatarManager as AvaloniaAvatarManager, ownsCore: false);
+
+        // 1. Pasting an invite link into ConnectDialog -> Connect closes the dialog immediately
+        var bobId = CryptoIdentity.Generate().NodeId;
+        var bobInvite = new PublicKey("FlowBob", bobId).ToInviteUri("NetOne");
+        vm.OpenConnectDialogCommand.Execute(null);
+        Assert.True(vm.IsConnectDialogOpen);
+        vm.ConnectToInput = bobInvite;
+        vm.ConnectFromClassicDialogCommand.Execute(null);
+        Dispatcher.UIThread.RunJobs();
+        Assert.False(vm.IsConnectDialogOpen);
+        Assert.True(alice.Network.TrustedNodes.ContainsKey(bobId));
+
+        // 2. Selecting dropdown peer then editing ConnectToInput to another invite clears stale dropdown peer
+        var carolId = CryptoIdentity.Generate().NodeId;
+        var carolInvite = new PublicKey("FlowCarol", carolId).ToInviteUri("NetOne");
+        vm.OpenConnectDialogCommand.Execute(null);
+        vm.ConnectDialogDropdownPeer = vm.ConnectDialogPeers.First(p => p.NodeId == bobId);
+        vm.ConnectToInput = carolInvite;
+        Assert.Null(vm.ConnectDialogDropdownPeer);
+        vm.ConnectFromClassicDialogCommand.Execute(null);
+        Dispatcher.UIThread.RunJobs();
+        Assert.False(vm.IsConnectDialogOpen);
+        Assert.True(alice.Network.TrustedNodes.ContainsKey(carolId));
+
+        // 3. Canceling EditFriendDialog after AddTrustedNodeDialog does NOT leak stale pending friend
+        var daveId = CryptoIdentity.Generate().NodeId;
+        vm.OpenAddTrustedNodeFromConnectCommand.Execute(null);
+        vm.AddTrustedPublicKeyInput = new PublicKey("FlowDave", daveId).ToArmoredString();
+        vm.ConfirmAddTrustedNodeCommand.Execute(null);
+        Assert.True(vm.IsEditFriendDialogOpen);
+        vm.CloseEditFriendDialogCommand.Execute(null); // Cancel!
+        Assert.False(vm.IsEditFriendDialogOpen);
+        Assert.False(alice.Network.TrustedNodes.ContainsKey(daveId));
+
+        // Editing Bob afterward must update Bob and NOT add canceled Dave
+        vm.SelectedTrustedPeer = vm.TrustedPeers.First(t => t.NodeId == bobId);
+        vm.OpenEditFriendDialogCommand.Execute(null);
+        vm.SelectedTrustedAllowSharedFiles = false;
+        vm.ApplyTrustedPeerPermissionsCommand.Execute(null);
+        Assert.False(alice.Network.TrustedNodes.ContainsKey(daveId));
+        Assert.False(alice.Network.TrustedNodes[bobId].AllowSharedFiles);
+
+        // 4. Multi-network memo delete targets the memo's actual network even when another network is selected
+        vm.AddNetworkDialogName = "NetTwo";
+        vm.ConfirmAddNetworkDialogCommand.Execute(null);
+        Dispatcher.UIThread.RunJobs();
+        var netTwo = alice.Core.Networks.First(n => n.NetworkName == "NetTwo");
+        vm.OpenPostMemoDialogCommand.Execute(null);
+        vm.MemoPostNetwork = netTwo;
+        vm.NewMemoSubject = "NetTwo Memo";
+        vm.NewMemoText = "Posted to NetTwo";
+        vm.PostMemoCommand.Execute(null);
+        Dispatcher.UIThread.RunJobs();
+
+        vm.SelectedNetwork = alice.Network; // switch away to NetOne!
+        vm.SelectedMemo = vm.Memos.First(m => m.Subject == "NetTwo Memo");
+        vm.DeleteSelectedMemoCommand.Execute(null);
+        Dispatcher.UIThread.RunJobs();
+        Assert.DoesNotContain(netTwo.Memos, m => m.Subject == "NetTwo Memo");
+    }
 }

@@ -267,6 +267,7 @@ public sealed partial class MainViewModel
         if (StartupProblems.Count > 0)
         {
             StatusBanner = $"Startup warning: {StartupProblems.Count} network listener(s) failed to start.";
+            IsStartupProblemsDialogOpen = true;
         }
     }
 
@@ -311,6 +312,7 @@ public sealed partial class MainViewModel
     [RelayCommand]
     private void CloseEditFriendDialog()
     {
+        ClearPendingNewFriendState();
         IsEditFriendDialogOpen = false;
     }
 
@@ -1034,7 +1036,8 @@ public sealed partial class MainViewModel
         CloseAllDialogs();
         editingMemoRef = target.MemoRef;
         MemoDialogTitle = "Edit Memo";
-        MemoDialogSubmitLabel = "Save Edited Memo";
+        MemoDialogSubmitLabel = "Post";
+        MemoPostNetwork = target.MemoRef.Network;
         NewMemoSubject = target.Subject;
         NewMemoText = target.Text;
         IsPostMemoDialogOpen = true;

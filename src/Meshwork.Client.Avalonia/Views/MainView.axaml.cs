@@ -261,6 +261,51 @@ public partial class MainView : UserControl
         }
     }
 
+    private void OnConnectToKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter && DataContext is MainViewModel vm)
+        {
+            vm.ConnectFromClassicDialogCommand.Execute(null);
+            e.Handled = true;
+        }
+    }
+
+    private void OnJoinChatKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter && DataContext is MainViewModel vm && vm.CanJoinChatroom)
+        {
+            vm.JoinOrCreateChatCommand.Execute(null);
+            e.Handled = true;
+        }
+    }
+
+    private void OnChatPasswordPromptKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter && DataContext is MainViewModel vm)
+        {
+            vm.ConfirmChatRoomPasswordCommand.Execute(null);
+            e.Handled = true;
+        }
+    }
+
+    private void OnAddNetworkKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter && DataContext is MainViewModel vm)
+        {
+            vm.ConfirmAddNetworkDialogCommand.Execute(null);
+            e.Handled = true;
+        }
+    }
+
+    private void OnDownloadKeyUrlKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter && DataContext is MainViewModel vm && !vm.IsDownloadingPublicKey)
+        {
+            vm.ConfirmDownloadPublicKeyCommand.Execute(null);
+            e.Handled = true;
+        }
+    }
+
     private async void OnCopyPrivateKeyClick(object? sender, RoutedEventArgs e)
     {
         if (DataContext is not MainViewModel vm) return;

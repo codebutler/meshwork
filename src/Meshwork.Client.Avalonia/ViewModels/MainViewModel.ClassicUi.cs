@@ -102,6 +102,20 @@ public partial class MainViewModel
         }
     }
 
+    partial void OnConnectToInputChanged(string value)
+    {
+        if (ConnectDialogDropdownPeer != null)
+        {
+            var dest = ConnectDialogDropdownPeer.TrustedRef.GetFirstConnectableDestination(MeshCore)?.ToString();
+            var trimmed = value?.Trim() ?? string.Empty;
+            if (!string.Equals(trimmed, ConnectDialogDropdownPeer.Identifier, StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(trimmed, dest, StringComparison.OrdinalIgnoreCase))
+            {
+                ConnectDialogDropdownPeer = null;
+            }
+        }
+    }
+
     // --- Classic AddNetworkDialog ---
     [ObservableProperty] private string addNetworkDialogName = string.Empty;
 
@@ -133,7 +147,16 @@ public partial class MainViewModel
     // --- Classic JoinChatroomDialog ---
     [ObservableProperty] private Network? joinChatNetwork;
     [ObservableProperty] private bool joinRoomIsPasswordProtected;
+    [ObservableProperty] private ChatRoomListEntry? selectedJoinDialogExistingRoom;
     public ObservableCollection<ChatRoomListEntry> JoinDialogExistingRooms { get; } = new();
+
+    partial void OnSelectedJoinDialogExistingRoomChanged(ChatRoomListEntry? value)
+    {
+        if (value != null)
+        {
+            SelectJoinDialogExistingRoom(value);
+        }
+    }
 
     partial void OnJoinChatNetworkChanged(Network? value)
     {
@@ -654,6 +677,13 @@ public partial class MainViewModel
         IsEditFriendDialogOpen = true;
     }
 
+    private void ClearPendingNewFriendState()
+    {
+        pendingNewFriendFromAddDialog = false;
+        pendingAddFriendInfo = null;
+        pendingAddFriendNetwork = null;
+    }
+
     private bool TryFinalizePendingNewFriend()
     {
         if (!pendingNewFriendFromAddDialog || pendingAddFriendInfo == null || pendingAddFriendNetwork == null)
@@ -671,11 +701,11 @@ public partial class MainViewModel
         net.AddTrustedNode(tni);
         Settings.SyncNetworkInfoAndSave(MeshCore);
 
-        pendingNewFriendFromAddDialog = false;
-        pendingAddFriendInfo = null;
+        ClearPendingNewFriendState();
         IsEditFriendDialogOpen = false;
 
         RebuildTrustedPeers();
+        RebuildMeshPeers();
         RebuildEditNetworkTrustedPeers();
         RebuildNetworkItems();
         RebuildAutoConnectFriends();

@@ -1040,6 +1040,7 @@
                             <TextBox Grid.Column="0"
                                      Text="{Binding ConnectToInput}"
                                      PlaceholderText="Address or invite link"
+                                     KeyDown="OnConnectToKeyDown"
                                      Margin="0,0,4,0" />
                             <ComboBox Grid.Column="1"
                                       Width="115"
@@ -1209,20 +1210,17 @@
 
                         <TextBlock Grid.Row="1" Grid.Column="0" Text="Room Name:" VerticalAlignment="Center" Margin="0,0,8,8" />
                         <Grid Grid.Row="1" Grid.Column="1" ColumnDefinitions="*,Auto" Margin="0,0,0,8">
-                            <TextBox Grid.Column="0" Text="{Binding JoinRoomName}" Margin="0,0,4,0" />
+                            <TextBox Grid.Column="0" Text="{Binding JoinRoomName}" KeyDown="OnJoinChatKeyDown" Margin="0,0,4,0" />
                             <ComboBox Grid.Column="1" Width="120"
                                       ItemsSource="{Binding JoinDialogExistingRooms}"
+                                      SelectedItem="{Binding SelectedJoinDialogExistingRoom, Mode=TwoWay}"
                                       PlaceholderText="Rooms">
                                 <ComboBox.ItemTemplate>
                                     <DataTemplate x:DataType="vm:ChatRoomListEntry">
-                                        <Button Background="Transparent" BorderThickness="0" Padding="2"
-                                                Command="{Binding #RootView.((vm:MainViewModel)DataContext).SelectJoinDialogExistingRoomCommand}"
-                                                CommandParameter="{Binding}">
-                                            <StackPanel Orientation="Horizontal" Spacing="5">
-                                                <Image Source="avares://Meshwork.Client.Avalonia/Assets/stock_icons/dialog-password_16.png" Width="14" Height="14" IsVisible="{Binding HasPassword}" />
-                                                <TextBlock Text="{Binding Name}" />
-                                            </StackPanel>
-                                        </Button>
+                                        <StackPanel Orientation="Horizontal" Spacing="5">
+                                            <Image Source="avares://Meshwork.Client.Avalonia/Assets/stock_icons/dialog-password_16.png" Width="14" Height="14" IsVisible="{Binding HasPassword}" />
+                                            <TextBlock Text="{Binding Name}" VerticalAlignment="Center" />
+                                        </StackPanel>
                                     </DataTemplate>
                                 </ComboBox.ItemTemplate>
                             </ComboBox>
@@ -1230,6 +1228,7 @@
 
                         <TextBlock Grid.Row="2" Grid.Column="0" Text="Password:" VerticalAlignment="Center" Margin="0,0,8,6" />
                         <TextBox Grid.Row="2" Grid.Column="1" PasswordChar="•" Text="{Binding JoinRoomPassword}"
+                                 KeyDown="OnJoinChatKeyDown"
                                  IsEnabled="{Binding JoinRoomIsPasswordProtected}" Margin="0,0,0,6" />
 
                         <CheckBox Grid.Row="3" Grid.Column="1" Content="Password-protected" IsChecked="{Binding JoinRoomIsPasswordProtected}" />
@@ -1355,7 +1354,7 @@
                             <TextBlock Text="{Binding PasswordPromptTitleText}" FontWeight="Bold" TextWrapping="Wrap" />
                             <Grid ColumnDefinitions="70,*">
                                 <TextBlock Grid.Column="0" Text="Password:" VerticalAlignment="Center" />
-                                <TextBox Grid.Column="1" PasswordChar="•" Text="{Binding PasswordPromptInput}" />
+                                <TextBox Grid.Column="1" PasswordChar="•" Text="{Binding PasswordPromptInput}" KeyDown="OnChatPasswordPromptKeyDown" />
                             </Grid>
                             <TextBlock Text="That password is incorrect!" Foreground="#CC0000" FontSize="11.5"
                                        IsVisible="{Binding PasswordPromptErrorVisible}" />
@@ -2029,7 +2028,7 @@
 
                     <Grid ColumnDefinitions="100,*">
                         <TextBlock Grid.Column="0" Text="Network Name:" VerticalAlignment="Center" />
-                        <TextBox Grid.Column="1" Text="{Binding AddNetworkDialogName}" />
+                        <TextBox Grid.Column="1" Text="{Binding AddNetworkDialogName}" KeyDown="OnAddNetworkKeyDown" />
                     </Grid>
 
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
@@ -2141,7 +2140,7 @@
 
                     <StackPanel Spacing="4">
                         <TextBlock Text="Web Address:" />
-                        <TextBox Text="{Binding DownloadKeyUrlInput}" />
+                        <TextBox Text="{Binding DownloadKeyUrlInput}" KeyDown="OnDownloadKeyUrlKeyDown" />
                     </StackPanel>
 
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">

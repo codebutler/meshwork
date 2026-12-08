@@ -1284,6 +1284,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     {
         CloseAllDialogs();
         JoinChatNetwork = SelectedNetwork ?? MeshCore.Networks.FirstOrDefault();
+        SelectedJoinDialogExistingRoom = null;
         JoinRoomName = "#";
         JoinRoomPassword = string.Empty;
         JoinRoomIsPasswordProtected = false;
@@ -1859,7 +1860,13 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     private void DeleteSelectedMemo()
     {
         var target = SelectedMemo;
-        if (SelectedNetwork == null || target == null)
+        if (target == null)
+        {
+            return;
+        }
+
+        var net = target.MemoRef.Network ?? SelectedNetwork;
+        if (net == null)
         {
             return;
         }
@@ -1872,7 +1879,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
         try
         {
-            SelectedNetwork.DeleteMemo(target.MemoRef);
+            net.DeleteMemo(target.MemoRef);
             RebuildMemos();
             StatusBanner = $"Deleted memo '{target.Subject}'.";
         }
