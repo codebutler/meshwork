@@ -1479,6 +1479,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
             InviteOrKeyInput = string.Empty;
             PeerNickNameInput = string.Empty;
+            ConnectToInput = string.Empty;
+            IsConnectDialogOpen = false;
             var joinPrefix = joinedNew ? $"Joined network '{targetNet.NetworkName}' and trusted" : "Trusted";
             StatusBanner = MeshCore.SignalingService.Relays.Length > 0
                 ? $"{joinPrefix} {trusted.Identifier} ({ShortenId(trusted.NodeId)}) — searching for peer automatically…"

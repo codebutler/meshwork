@@ -359,10 +359,12 @@ public sealed partial class MainViewModel
 
         try
         {
+            IsConnectDialogOpen = false;
+            ConnectToInput = string.Empty;
+
             if (SelectedNetwork.Nodes.TryGetValue(target.NodeId, out var onlineNode))
             {
                 var status = await SelectedNetwork.ConnectToPeerAsync(onlineNode);
-                IsConnectDialogOpen = false;
                 StatusBanner = status;
                 return;
             }
@@ -370,7 +372,6 @@ public sealed partial class MainViewModel
             var stub = new Node(SelectedNetwork, target.NodeId);
             var result = await SelectedNetwork.ConnectToPeerAsync(stub);
             SelectedNetwork.Core.SignalingService.TriggerPeerDiscovery(SelectedNetwork, target.NodeId);
-            IsConnectDialogOpen = false;
             StatusBanner = result;
         }
         catch (Exception ex)
