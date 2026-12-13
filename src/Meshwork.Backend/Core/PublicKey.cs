@@ -14,7 +14,6 @@ using System.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
 using Meshwork.Common.Serialization;
-using Meshwork.Library.CRC;
 
 namespace Meshwork.Backend.Core
 {
@@ -26,8 +25,18 @@ namespace Meshwork.Backend.Core
 
 		private static byte[] ComputeCrc24(byte[] data)
 		{
-			using var crc = new CRC(CRCParameters.GetParameters(CRCStandard.CRC24));
-			return crc.ComputeHash(data);
+			uint crc = 0xB704CE;
+			foreach (var b in data) {
+				crc ^= (uint)b << 16;
+				for (int i = 0; i < 8; i++) {
+					crc <<= 1;
+					if ((crc & 0x1000000) != 0) {
+						crc ^= 0x1864CFB;
+					}
+				}
+			}
+			crc &= 0xFFFFFF;
+			return [(byte)(crc >> 16), (byte)(crc >> 8), (byte)crc];
 		}
 
 		public static PublicKey ParseInviteOrArmored(string input)

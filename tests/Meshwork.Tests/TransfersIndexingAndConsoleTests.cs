@@ -1,6 +1,8 @@
 using System;
+using System.Buffers.Binary;
 using System.IO;
 using System.Linq;
+using System.Net;
 using System.Security.Cryptography;
 using System.Threading.Tasks;
 using Meshwork.Backend.Core;
@@ -10,7 +12,7 @@ using Meshwork.Backend.Feature.FileIndexing;
 using Meshwork.Backend.Feature.FileSearch;
 using Meshwork.Backend.Feature.FileTransfer;
 using Meshwork.Backend.Feature.FileTransfer.Chunked;
-using Meshwork.Library.Hyena.Query;
+using Meshwork.Common;
 using Xunit;
 using ConsoleSettings = Meshwork.Client.Console.Settings;
 
@@ -145,12 +147,17 @@ public class TransfersIndexingAndConsoleTests
 
         // Deeply nested parentheses (> MaxParenDepth = 32) must not stack overflow (safely capped or rejected)
         var deepQuery = new string('(', 500) + "report" + new string(')', 500);
-        var parsedDeep = UserQueryParser.Parse(deepQuery, new QueryFieldSet());
+        var parsedDeep = FileSearchQueryParser.Parse(deepQuery);
         Assert.NotNull(parsedDeep);
 
-        // SearchFiles gracefully handles deeply nested queries without crashing
+        // SearchFiles safely rejects >512-char queries without crashing, and caps >MaxParenDepth within the limit
         var deepResult = node.Core.FileSystem.SearchFiles(deepQuery);
         Assert.NotNull(deepResult.Files);
+
+        var deepWithinLimit = new string('(', 100) + "report" + new string(')', 100);
+        var deepWithinLimitResult = node.Core.FileSystem.SearchFiles(deepWithinLimit);
+        Assert.Single(deepWithinLimitResult.Files);
+        Assert.Equal("report-2026.txt", deepWithinLimitResult.Files[0].Name);
 
         // Case-insensitive infohash: lookup matches both uppercase and lowercase hex
         var lowerMatch = node.Core.FileSystem.SearchFiles($"infohash:{indexed.InfoHash.ToLowerInvariant()}");
@@ -158,6 +165,74 @@ public class TransfersIndexingAndConsoleTests
         Assert.Single(lowerMatch.Files);
         Assert.Single(upperMatch.Files);
         Assert.Equal("report-2026.txt", lowerMatch.Files[0].Name);
+
+        // Boolean operators, field filters, size comparisons, negation, and SQL injection safety
+        Assert.Single(node.Core.FileSystem.SearchFiles("type:file size:>10 report").Files);
+        Assert.Empty(node.Core.FileSystem.SearchFiles("type:file size:>10000 report").Files);
+        Assert.Empty(node.Core.FileSystem.SearchFiles("report -2026").Files);
+        Assert.Single(node.Core.FileSystem.SearchFiles("nonexistent OR \"report-2026\"").Files);
+        Assert.Empty(node.Core.FileSystem.SearchFiles("' OR 1=1 --").Files);
+    }
+
+    [Fact]
+    public void StunClientParsesXorMappedAndLegacyMappedAddresses()
+    {
+        var req = StunClient.BuildBindingRequest(out var txId);
+        Assert.Equal(20, req.Length);
+        Assert.Equal(12, txId.Length);
+
+        // Build RFC 5389 Binding Success Response with XOR-MAPPED-ADDRESS for 203.0.113.42
+        var expectedIpv4 = IPAddress.Parse("203.0.113.42");
+        var respXor = new byte[20 + 12];
+        BinaryPrimitives.WriteUInt16BigEndian(respXor.AsSpan(0, 2), 0x0101); // Binding Success
+        BinaryPrimitives.WriteUInt16BigEndian(respXor.AsSpan(2, 2), 12);     // Attr length
+        BinaryPrimitives.WriteUInt32BigEndian(respXor.AsSpan(4, 4), 0x2112A442);
+        txId.CopyTo(respXor, 8);
+        BinaryPrimitives.WriteUInt16BigEndian(respXor.AsSpan(20, 2), 0x0020); // XOR-MAPPED-ADDRESS
+        BinaryPrimitives.WriteUInt16BigEndian(respXor.AsSpan(22, 2), 8);
+        respXor[25] = 0x01; // IPv4
+        var rawIp = expectedIpv4.GetAddressBytes();
+        for (int i = 0; i < 4; i++) {
+            respXor[28 + i] = (byte)(rawIp[i] ^ respXor[4 + i]);
+        }
+
+        Assert.Equal(expectedIpv4, StunClient.ParseBindingResponse(respXor, txId));
+
+        // Mismatched transaction ID must be rejected
+        var wrongTx = new byte[12];
+        wrongTx[0] = (byte)(txId[0] ^ 0xFF);
+        Assert.Null(StunClient.ParseBindingResponse(respXor, wrongTx));
+
+        // Legacy MAPPED-ADDRESS (0x0001) fallback
+        var expectedLegacy = IPAddress.Parse("198.51.100.7");
+        var respLegacy = new byte[20 + 12];
+        BinaryPrimitives.WriteUInt16BigEndian(respLegacy.AsSpan(0, 2), 0x0101);
+        BinaryPrimitives.WriteUInt16BigEndian(respLegacy.AsSpan(2, 2), 12);
+        BinaryPrimitives.WriteUInt32BigEndian(respLegacy.AsSpan(4, 4), 0x2112A442);
+        txId.CopyTo(respLegacy, 8);
+        BinaryPrimitives.WriteUInt16BigEndian(respLegacy.AsSpan(20, 2), 0x0001); // MAPPED-ADDRESS
+        BinaryPrimitives.WriteUInt16BigEndian(respLegacy.AsSpan(22, 2), 8);
+        respLegacy[25] = 0x01;
+        expectedLegacy.GetAddressBytes().CopyTo(respLegacy, 28);
+
+        Assert.Equal(expectedLegacy, StunClient.ParseBindingResponse(respLegacy, txId));
+
+        // IPv6 XOR-MAPPED-ADDRESS
+        var expectedIpv6 = IPAddress.Parse("2001:db8::1");
+        var respV6 = new byte[20 + 24];
+        BinaryPrimitives.WriteUInt16BigEndian(respV6.AsSpan(0, 2), 0x0101);
+        BinaryPrimitives.WriteUInt16BigEndian(respV6.AsSpan(2, 2), 24);
+        BinaryPrimitives.WriteUInt32BigEndian(respV6.AsSpan(4, 4), 0x2112A442);
+        txId.CopyTo(respV6, 8);
+        BinaryPrimitives.WriteUInt16BigEndian(respV6.AsSpan(20, 2), 0x0020);
+        BinaryPrimitives.WriteUInt16BigEndian(respV6.AsSpan(22, 2), 20);
+        respV6[25] = 0x02; // IPv6
+        var rawV6 = expectedIpv6.GetAddressBytes();
+        for (int i = 0; i < 16; i++) {
+            respV6[28 + i] = (byte)(rawV6[i] ^ respV6[4 + i]);
+        }
+
+        Assert.Equal(expectedIpv6, StunClient.ParseBindingResponse(respV6, txId));
     }
 
     [Fact]

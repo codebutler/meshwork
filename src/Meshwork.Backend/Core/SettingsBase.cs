@@ -21,7 +21,7 @@ namespace Meshwork.Backend.Core
 	{
 	    string[] sharedDirectories = new string [0];
 
-	    public static readonly string DefaultStunServer = "stun.ekiga.net";
+	    public static readonly string DefaultStunServer = "stun.l.google.com:19302";
 
 	    public abstract bool FirstRun {
 			get; set; }

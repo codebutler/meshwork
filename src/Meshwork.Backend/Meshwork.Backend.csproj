@@ -14,9 +14,6 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\Meshwork.Common\Meshwork.Common.csproj" />
-    <ProjectReference Include="..\Meshwork.Library.CRC\Meshwork.Library.CRC.csproj" />
-    <ProjectReference Include="..\Meshwork.Library.Hyena\Meshwork.Library.Hyena.csproj" />
-    <ProjectReference Include="..\Meshwork.Library.Stun\Meshwork.Library.Stun.csproj" />
     <ProjectReference Include="..\Meshwork.Platform\Meshwork.Platform.csproj" />
   </ItemGroup>
 </Project>

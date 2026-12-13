@@ -1,6 +1,0 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
-  <PropertyGroup>
-    <RootNamespace>Meshwork.Library.CRC</RootNamespace>
-    <AssemblyName>Meshwork.Library.CRC</AssemblyName>
-  </PropertyGroup>
-</Project>

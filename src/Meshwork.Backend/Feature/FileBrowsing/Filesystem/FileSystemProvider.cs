@@ -17,8 +17,6 @@ using Meshwork.Backend.Core;
 using Meshwork.Backend.Core.Protocol;
 using Meshwork.Backend.Feature.FileTransfer;
 using Meshwork.Common;
-using Meshwork.Library.Hyena.Data.Sqlite;
-using Meshwork.Library.Hyena.Query;
 using Microsoft.Data.Sqlite;
 using ConnectionState = System.Data.ConnectionState;
 
@@ -49,41 +47,6 @@ namespace Meshwork.Backend.Feature.FileBrowsing.Filesystem
 		Dictionary<string, List<FileCallback>> remoteFileCallbacks = new Dictionary<string, List<FileCallback>>();
 		
 		public static readonly int MAX_RESULTS = 300;
-
-		public static QueryField FileNameField = new QueryField(
-			"name", "Name", 
-			"File Name", "directoryitems.name", true,
-			"name", "filename"
-		);
-		
-		public static QueryField FileTypeField = new QueryField(
-			"type", "Type",
-			"Type", "directoryitems.type", typeof(FileTypeQueryValue),
-			"type", "filetype"
-		);
-		
-		public static QueryField FileSizeField = new QueryField(
-			"length", "Length",
-			"File Size", "directoryitems.length", typeof(IntegerQueryValue), 
-		    "size", "filesize", "length"
-		);
-		 
-		public static QueryField FileSHA1Field = new QueryField(
-			"sha1", "SHA1", 
-			"SHA1", "LOWER(directoryitems.sha1)", typeof(ExactStringQueryValue),
-			"sha1", "sha"
-		);
-		
-		public static QueryField FileInfoHashField = new QueryField(
-			"infohash", "InfoHash", 
-			"Info Hash", "LOWER(directoryitems.info_hash)", typeof(ExactStringQueryValue),
-			"infohash"
-		);
-		
-        public static QueryFieldSet FieldSet = new QueryFieldSet (
-	        FileNameField, FileTypeField, FileSizeField, FileSHA1Field , FileInfoHashField
-	    );
-		
 		
 		internal bool IsSqliteDisabled { get; }
 
@@ -394,7 +357,6 @@ namespace Meshwork.Backend.Feature.FileBrowsing.Filesystem
 		{
 			var connection = new SqliteConnection(connectionString);
 			connection.Open ();
-			SqliteUtils.RegisterFunctions(connection);
 			return connection;
 		}
 
@@ -489,23 +451,22 @@ namespace Meshwork.Backend.Feature.FileBrowsing.Filesystem
 				return result;
 			}
 
-			var queryNode = UserQueryParser.Parse(query, FieldSet);
-			if (queryNode == null) {
-				return result;
-			}
-			var queryFragment = queryNode.ToSql(FieldSet);
-			if (string.IsNullOrWhiteSpace(queryFragment)) {
+			var compiled = FileSearchQueryParser.Parse(query);
+			if (compiled == null || string.IsNullOrWhiteSpace(compiled.WhereClause)) {
 				return result;
 			}
 
 			var sb = new StringBuilder();
 			sb.Append("SELECT * FROM directoryitems WHERE (");
-			sb.Append(queryFragment);
+			sb.Append(compiled.WhereClause);
 			sb.AppendFormat(") LIMIT {0}", MAX_RESULTS);
 
 			UseConnection(delegate (IDbConnection connection) {
 				var command = connection.CreateCommand();
 				command.CommandText = sb.ToString();
+				foreach (var (paramName, paramValue) in compiled.Parameters) {
+					AddParameter(command, paramName, paramValue);
+				}
 
 				var ds = ExecuteDataSet(command);
 

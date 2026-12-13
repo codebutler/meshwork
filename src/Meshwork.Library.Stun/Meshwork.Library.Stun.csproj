@@ -1,6 +1,0 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
-  <PropertyGroup>
-    <RootNamespace>Meshwork.Library.Stun</RootNamespace>
-    <AssemblyName>Meshwork.Library.Stun</AssemblyName>
-  </PropertyGroup>
-</Project>

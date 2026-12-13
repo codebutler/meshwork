@@ -16,7 +16,7 @@ using Meshwork.Backend.Feature.FileBrowsing;
 using Meshwork.Backend.Feature.FileBrowsing.Filesystem;
 using Meshwork.Backend.Feature.FileSearch;
 using Meshwork.Backend.Feature.FileTransfer;
-using Meshwork.Library.Stun;
+using Meshwork.Common;
 
 namespace Meshwork.Client.Avalonia.ViewModels;
 

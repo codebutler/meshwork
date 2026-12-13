@@ -86,7 +86,7 @@ dotnet run --project src/Meshwork.Client.ConsoleClient/Meshwork.Client.ConsoleCl
 - `src/Meshwork.Client.Avalonia.Desktop` — Cross-platform desktop entry point (macOS, Linux, Windows)
 - `src/Meshwork.Client.Avalonia.Browser` — Browser WebAssembly entry point + JS WebRTC / `localStorage` interop
 - `src/Meshwork.Client.ConsoleClient` — Headless daemon / CLI client
-- `src/Meshwork.Common`, `src/Meshwork.Platform`, `src/Meshwork.Library.*` — Shared utilities, cross-platform services, STUN, CRC, and helpers
+- `src/Meshwork.Common`, `src/Meshwork.Platform` — Shared utilities, RFC 5389 STUN client, and cross-platform services
 - `packaging/macos` — macOS `Info.plist`, `.icns` icon, and `.app` / `.dmg` build script
 - `tests/Meshwork.Tests` — Unit, integration, WebRTC signaling, security, and Avalonia headless UI tests
 
