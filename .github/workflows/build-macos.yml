@@ -1,0 +1,54 @@
+name: Build macOS App & DMG
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos:
+    runs-on: macos-latest
+    strategy:
+      matrix:
+        rid: [osx-arm64, osx-x64]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 11
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '11.0.x'
+
+      - name: Build Meshwork.app and DMG (${{ matrix.rid }})
+        run: |
+          chmod +x packaging/macos/build-macos-app.sh
+          ./packaging/macos/build-macos-app.sh --rid "${{ matrix.rid }}" --dmg
+
+      - name: Upload DMG artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Meshwork-${{ matrix.rid }}-dmg
+          path: dist/Meshwork-${{ matrix.rid }}.dmg
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build-macos
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download macOS DMGs
+        uses: actions/download-artifact@v4
+        with:
+          pattern: Meshwork-*-dmg
+          path: release-assets
+          merge-multiple: true
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release-assets/*.dmg
+          generate_release_notes: true

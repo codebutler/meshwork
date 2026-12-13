@@ -34,3 +34,4 @@ debian/stamp*
 .idea/
 bin/
 packages/
+dist/

@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleName</key>
+    <string>Meshwork</string>
+    <key>CFBundleDisplayName</key>
+    <string>Meshwork</string>
+    <key>CFBundleIdentifier</key>
+    <string>net.filefind.meshwork</string>
+    <key>CFBundleVersion</key>
+    <string>3.0.0</string>
+    <key>CFBundleShortVersionString</key>
+    <string>3.0.0</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleExecutable</key>
+    <string>Meshwork.Client.Avalonia.Desktop</string>
+    <key>CFBundleIconFile</key>
+    <string>Meshwork.icns</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>12.0</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>NSSupportsAutomaticGraphicsSwitching</key>
+    <true/>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>Meshwork uses your local network to discover and connect directly to nearby trusted friends.</string>
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleURLName</key>
+            <string>net.filefind.meshwork.invite</string>
+            <key>CFBundleURLSchemes</key>
+            <array>
+                <string>meshwork</string>
+            </array>
+        </dict>
+    </array>
+</dict>
+</plist>
