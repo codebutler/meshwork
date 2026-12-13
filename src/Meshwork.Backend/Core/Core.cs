@@ -11,6 +11,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using Meshwork.Backend.Core.Destination;
 using Meshwork.Backend.Core.Transport;
 using Meshwork.Backend.Core.Transport.WebRtc;
@@ -18,7 +19,6 @@ using Meshwork.Backend.Feature.FileBrowsing.Filesystem;
 using Meshwork.Backend.Feature.FileIndexing;
 using Meshwork.Backend.Feature.FileSearch;
 using Meshwork.Backend.Feature.FileTransfer;
-using Meshwork.Platform;
 
 namespace Meshwork.Backend.Core
 {
@@ -34,7 +34,6 @@ namespace Meshwork.Backend.Core
 		private readonly KeyManager keyManager;
 		private ISettings settings;
 		private bool started;
-		private readonly List<PluginInfo> loadedPlugins = new List<PluginInfo>();
 		private readonly List<FailedTransportListener> failedTransportListeners = new List<FailedTransportListener>();
 
 		public event EventHandler Started;
@@ -47,10 +46,9 @@ namespace Meshwork.Backend.Core
 
 		public static readonly int ProtocolVersion = 300;
 
-		public Core(ISettings settings, IPlatform platform, IWebRtcAdapter webRtcAdapter = null)
+		public Core(ISettings settings, IWebRtcAdapter webRtcAdapter = null)
 		{
 			Settings = settings ?? throw new ArgumentNullException(nameof(settings));
-			Platform = platform ?? throw new ArgumentNullException(nameof(platform));
 
 			keyManager = new KeyManager(settings);
 			Identity = keyManager.Identity;
@@ -192,7 +190,6 @@ namespace Meshwork.Backend.Core
 		public FileSearchManager FileSearchManager { get; }
 		public IAvatarManager AvatarManager { get; set; }
 		public DestinationManager DestinationManager { get; }
-		public IPlatform Platform { get; set; }
 		public ShareHasher ShareHasher { get; }
 		public ShareBuilder ShareBuilder { get; }
 		public TcpTransportListener TcpListener { get; }
@@ -223,11 +220,9 @@ namespace Meshwork.Backend.Core
 				node.ClientVersion = Settings.ClientVersion ?? "3.0.0";
 			}
 
-			node.OperatingSystem = Platform.VersionInfo;
+			node.OperatingSystem = RuntimeInformation.OSDescription;
 			return node;
 		}
-
-		public PluginInfo[] Plugins => loadedPlugins.ToArray();
 
 		public void Stop()
 		{
@@ -251,37 +246,6 @@ namespace Meshwork.Backend.Core
 			}
 
 			FileSystem.CloseAllConnections();
-		}
-
-		public void LoadPlugin(string fileName)
-		{
-			try {
-				if (fileName == null) {
-					throw new ArgumentNullException(nameof(fileName));
-				}
-
-				var info = new PluginInfo(fileName);
-				foreach (var cInfo in loadedPlugins) {
-					if (cInfo.Type == info.Type) {
-						throw new Exception("Plugin already loaded.");
-					}
-				}
-
-				info.CreateInstance();
-				loadedPlugins.Add(info);
-			} catch (Exception ex) {
-				LoggingService.LogError("Failed to load plugin", ex);
-			}
-		}
-
-		public void UnloadPlugin(PluginInfo info)
-		{
-			if (info == null) {
-				throw new ArgumentNullException(nameof(info));
-			}
-
-			info.DestroyInstance();
-			loadedPlugins.Remove(info);
 		}
 
 		private void ShareBuilder_FinishedIndexing(object sender, EventArgs args)
@@ -408,12 +372,6 @@ namespace Meshwork.Backend.Core
 
 		public void ReloadSettings()
 		{
-			if (settings.Plugins != null) {
-				foreach (var fileName in settings.Plugins) {
-					LoadPlugin(fileName);
-				}
-			}
-
 			DestinationManager?.SyncFromSettings();
 
 			foreach (var listener in transportListeners) {

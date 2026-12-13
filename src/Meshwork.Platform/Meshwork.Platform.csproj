@@ -1,6 +1,0 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
-  <PropertyGroup>
-    <RootNamespace>Meshwork.Platform</RootNamespace>
-    <AssemblyName>Meshwork.Platform</AssemblyName>
-  </PropertyGroup>
-</Project>

@@ -15,8 +15,6 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\Meshwork.Backend\Meshwork.Backend.csproj" />
-    <ProjectReference Include="..\Meshwork.Common\Meshwork.Common.csproj" />
-    <ProjectReference Include="..\Meshwork.Platform\Meshwork.Platform.csproj" />
   </ItemGroup>
   <ItemGroup>
     <AvaloniaResource Include="..\..\resources\images\*.png" Link="Assets\%(Filename)%(Extension)" />

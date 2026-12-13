@@ -8,7 +8,6 @@ using Meshwork.Backend.Core.Protocol;
 using Meshwork.Backend.Core.Transport;
 using Meshwork.Backend.Core.Transport.WebRtc;
 using Meshwork.Client.Avalonia.Services;
-using Meshwork.Platform;
 
 namespace Meshwork.Tests;
 
@@ -50,7 +49,7 @@ internal sealed class TestNodeHarness : IDisposable
         };
         Settings.Networks.Add(new NetworkInfo { NetworkName = networkName });
 
-        Core = new Core(Settings, new CrossPlatformService())
+        Core = new Core(Settings)
         {
             AvatarManager = new AvaloniaAvatarManager(),
             WebRtcAdapter = webRtcAdapter

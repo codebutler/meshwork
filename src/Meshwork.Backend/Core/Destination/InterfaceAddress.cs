@@ -3,13 +3,55 @@ using System.Collections.Generic;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
-using System.Runtime.InteropServices;
 
-namespace Meshwork.Platform
+namespace Meshwork.Backend.Core.Destination
 {
-    public class CrossPlatformService : IPlatform
+    public class InterfaceAddress
     {
-        public InterfaceAddress[] GetInterfaceAddresses()
+        private readonly IPAddress subnetMask;
+
+        public InterfaceAddress(int interfaceIndex, string name, IPAddress address, int prefixLength)
+        {
+            if (address.AddressFamily != AddressFamily.InterNetworkV6) {
+                throw new ArgumentException("Must be IPv6", nameof(address));
+            }
+
+            InterfaceIndex = interfaceIndex;
+            Name = name;
+            Address = address;
+            IPv6PrefixLength = prefixLength;
+        }
+
+        public InterfaceAddress(int interfaceIndex, string name, IPAddress address, IPAddress subnetMask)
+        {
+            if (address.AddressFamily != AddressFamily.InterNetwork) {
+                throw new ArgumentException("Must be IPv4", nameof(address));
+            }
+
+            this.subnetMask = subnetMask ?? throw new ArgumentNullException(nameof(subnetMask));
+            InterfaceIndex = interfaceIndex;
+            Name = name;
+            Address = address;
+        }
+
+        public string Name { get; }
+        public IPAddress Address { get; }
+        public int InterfaceIndex { get; }
+        public int IPv6PrefixLength { get; }
+
+        public IPAddress SubnetMask {
+            get {
+                if (Address.AddressFamily == AddressFamily.InterNetwork) {
+                    return subnetMask;
+                }
+                throw new InvalidOperationException("Subnet mask not supported for this type of address");
+            }
+        }
+    }
+
+    public static class NetworkInterfaceHelper
+    {
+        public static InterfaceAddress[] GetInterfaceAddresses()
         {
             if (OperatingSystem.IsBrowser()) {
                 return Array.Empty<InterfaceAddress>();
@@ -75,42 +117,5 @@ namespace Meshwork.Platform
 
             return result.ToArray();
         }
-
-        public void SetProcessName(string name)
-        {
-            // No-op on modern cross-platform .NET
-        }
-
-        public string OSName {
-            get {
-                if (OperatingSystem.IsMacOS()) {
-                    return "macOS";
-                }
-                if (OperatingSystem.IsWindows()) {
-                    return "Windows";
-                }
-                if (OperatingSystem.IsLinux()) {
-                    return "Linux";
-                }
-                if (OperatingSystem.IsBrowser()) {
-                    return "Browser";
-                }
-                return RuntimeInformation.OSDescription;
-            }
-        }
-
-        public string UserName {
-            get {
-                try {
-                    return string.IsNullOrWhiteSpace(Environment.UserName) ? "meshwork" : Environment.UserName;
-                } catch {
-                    return "meshwork";
-                }
-            }
-        }
-
-        public string RealName => UserName;
-
-        public string VersionInfo => RuntimeInformation.OSDescription;
     }
 }

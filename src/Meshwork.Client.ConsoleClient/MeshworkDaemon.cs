@@ -3,7 +3,6 @@ using System.Runtime.InteropServices;
 using System.Threading;
 using Meshwork.Backend.Core;
 using Meshwork.Backend.Core.Logging;
-using Meshwork.Platform;
 using IO = System.IO;
 
 namespace Meshwork.Client.Console
@@ -39,13 +38,9 @@ namespace Meshwork.Client.Console
 		{
 			LogItem("MESHWORK DAEMON CLIENT 0.1");
 
-			// FIXME FileFind.Utils.SetProcessName("meshwork-daemon");
-            // Stdlib.signal(Signum.SIGINT, handle_signal);
-            // Stdlib.signal(Signum.SIGKILL, handle_signal);
-
 			settings = Settings.ReadSettings(fileName);
 
-		    core = new Core(settings, getPlatform());
+		    core = new Core(settings);
 			core.AvatarManager = new AvatarManager(core);
 
 		    core.NetworkAdded += AddNetworkEvents;
@@ -73,12 +68,6 @@ namespace Meshwork.Client.Console
 				RequestShutdown();
 			});
 			stopEvent.Wait();
-		}
-
-		private void handle_signal (int signal)
-		{
-			LogItem("Shutting down...");
-			core.Stop();
 		}
 
 		private string GetKeyDir (Network network)
@@ -358,10 +347,5 @@ namespace Meshwork.Client.Console
 			}
 		}
 		#endregion
-
-	    static IPlatform getPlatform()
-	    {
-	        return new CrossPlatformService();
-	    }
 	}
 }

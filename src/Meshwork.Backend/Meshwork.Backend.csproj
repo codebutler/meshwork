@@ -12,8 +12,4 @@
   <ItemGroup>
     <InternalsVisibleTo Include="Meshwork.Tests" />
   </ItemGroup>
-  <ItemGroup>
-    <ProjectReference Include="..\Meshwork.Common\Meshwork.Common.csproj" />
-    <ProjectReference Include="..\Meshwork.Platform\Meshwork.Platform.csproj" />
-  </ItemGroup>
 </Project>

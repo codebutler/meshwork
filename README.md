@@ -81,13 +81,12 @@ dotnet run --project src/Meshwork.Client.ConsoleClient/Meshwork.Client.ConsoleCl
 
 ## Project Structure
 
-- `src/Meshwork.Backend` — Core mesh engine, Ed25519/X25519/ChaCha20-Poly1305 crypto, Dijkstra router, MessagePack wire protocol, TCP/WebRTC transports, Nostr/WebTorrent signaling, LAN discovery, file indexing, search, and swarming transfers
+- `src/Meshwork.Backend` — Core mesh engine, Ed25519/X25519/ChaCha20-Poly1305 crypto, Dijkstra router, MessagePack wire protocol, TCP/WebRTC transports, Nostr/WebTorrent signaling, STUN, LAN discovery, file indexing, search, and swarming transfers
 - `src/Meshwork.Client.Avalonia` — Shared Avalonia UI views, view models, and zoomable network map control
 - `src/Meshwork.Client.Avalonia.Desktop` — Cross-platform desktop entry point (macOS, Linux, Windows)
 - `src/Meshwork.Client.Avalonia.Browser` — Browser WebAssembly entry point + JS WebRTC / `localStorage` interop
 - `src/Meshwork.Client.ConsoleClient` — Headless daemon / CLI client
-- `src/Meshwork.Common`, `src/Meshwork.Platform` — Shared utilities, RFC 5389 STUN client, and cross-platform services
-- `packaging/macos` — macOS `Info.plist`, `.icns` icon, and `.app` / `.dmg` build script
+- `packaging/` — macOS `.app`/`.dmg` packaging (`Info.plist`, `.icns`, build script) and Linux `.desktop` entry
 - `tests/Meshwork.Tests` — Unit, integration, WebRTC signaling, security, and Avalonia headless UI tests
 
 ---

@@ -36,50 +36,54 @@ namespace Meshwork.Backend.Core.Logging
 		EnabledLoggingLevel enabledLevel = EnabledLoggingLevel.All; // FIXME: Configurable!
 		bool useColour = true;
 
-	    public void Log (LogLevel level, string message)
+		public void Log (LogLevel level, string message)
 		{
 			string header;
-			
+			ConsoleColor? fg = null;
+			ConsoleColor? bg = null;
+
 			switch (level) {
 			case LogLevel.Fatal:
 				header = "FATAL ERROR";
-				if (useColour) {
-					ConsoleCrayon.ForegroundColor = ConsoleColor.Yellow;
-					ConsoleCrayon.BackgroundColor = ConsoleColor.Red;
-				}
+				fg = ConsoleColor.Yellow;
+				bg = ConsoleColor.Red;
 				break;
 			case LogLevel.Error:
 				header = "ERROR";
-				if (useColour) {
-					ConsoleCrayon.ForegroundColor = ConsoleColor.Red;
-					ConsoleCrayon.BackgroundColor = ConsoleColor.Yellow;
-				}
+				fg = ConsoleColor.Red;
+				bg = ConsoleColor.Yellow;
 				break;
 			case LogLevel.Warn:
 				header = "WARNING";
-				if (useColour) {
-					ConsoleCrayon.ForegroundColor = ConsoleColor.Red;
-				}
+				fg = ConsoleColor.Red;
 				break;
 			case LogLevel.Info:
 				header = "INFO";
-				if (useColour) {
-					ConsoleCrayon.ForegroundColor = ConsoleColor.Green;
-				}
+				fg = ConsoleColor.Green;
 				break;
 			case LogLevel.Debug:
 				header = "DEBUG";
-				if (useColour) {
-					ConsoleCrayon.ForegroundColor = ConsoleColor.Blue;
-				}
+				fg = ConsoleColor.Blue;
 				break;
 			default:
 				header = "LOG";
 				break;
 			}
-			
+
+			var colorActive = useColour && !OperatingSystem.IsBrowser() && !Console.IsOutputRedirected && (fg.HasValue || bg.HasValue);
+			if (colorActive) {
+				try {
+					if (fg.HasValue) Console.ForegroundColor = fg.Value;
+					if (bg.HasValue) Console.BackgroundColor = bg.Value;
+				} catch {
+					colorActive = false;
+				}
+			}
+
 			Console.Write ("{0} [{1}]:", header, DateTime.Now.ToString ("u"));
-			if (useColour) ConsoleCrayon.ResetColor ();
+			if (colorActive) {
+				try { Console.ResetColor (); } catch { }
+			}
 			Console.WriteLine (" " + message);
 		}
 		
@@ -96,9 +100,9 @@ namespace Meshwork.Backend.Core.Logging
 			get { return useColour; }
 			set {
 				useColour = false;
-				if (value) try {
-					ConsoleCrayon.ForegroundColor = ConsoleColor.Red;
-					ConsoleCrayon.ResetColor ();
+				if (value && !OperatingSystem.IsBrowser() && !Console.IsOutputRedirected) try {
+					Console.ForegroundColor = ConsoleColor.Red;
+					Console.ResetColor ();
 					useColour = true;
 				} catch { }
 			}

@@ -47,7 +47,7 @@ namespace Meshwork.Backend.Core.Destination
             // XXX: Use NetworkManager to support IP changes,
             // etc. without restarting Meshwork.
 
-            var addresses = core.Platform.GetInterfaceAddresses();
+            var addresses = NetworkInterfaceHelper.GetInterfaceAddresses();
             foreach (var address in addresses) {
 
                 // Ignore loopback.

@@ -2,7 +2,6 @@
 using System.Net;
 using System.Net.Sockets;
 using Meshwork.Common;
-using Meshwork.Platform;
 
 namespace Meshwork.Backend.Core.Destination
 {
@@ -73,7 +72,7 @@ namespace Meshwork.Backend.Core.Destination
 	
         private InterfaceAddress FindInterfaceWithIP (IPAddress ip)
         {
-            var addresses = Core.Platform.GetInterfaceAddresses();
+            var addresses = NetworkInterfaceHelper.GetInterfaceAddresses();
             foreach (var address in addresses) {
                 if (address.Address.Equals(ip))
                     return address;

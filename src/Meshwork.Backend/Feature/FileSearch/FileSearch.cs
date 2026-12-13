@@ -9,6 +9,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Collections.ObjectModel;
 using Meshwork.Backend.Core;
 using Meshwork.Backend.Core.Protocol;
 using Meshwork.Common;

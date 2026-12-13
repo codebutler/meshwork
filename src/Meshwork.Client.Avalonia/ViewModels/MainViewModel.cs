@@ -17,7 +17,6 @@ using Meshwork.Backend.Feature.FileBrowsing.Filesystem;
 using Meshwork.Backend.Feature.FileSearch;
 using Meshwork.Backend.Feature.FileTransfer;
 using Meshwork.Client.Avalonia.Services;
-using Meshwork.Platform;
 
 namespace Meshwork.Client.Avalonia.ViewModels;
 
@@ -369,8 +368,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
 
         avatars = new AvaloniaAvatarManager(settings.DataPath);
-        var platform = new CrossPlatformService();
-        var core = new Core(settings, platform)
+        var core = new Core(settings)
         {
             AvatarManager = avatars
         };

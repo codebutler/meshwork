@@ -10,7 +10,6 @@ using Meshwork.Backend.Core.Protocol;
 using Meshwork.Backend.Core.Transport.WebRtc;
 using Meshwork.Client.Avalonia.Services;
 using Meshwork.Client.Avalonia.ViewModels;
-using Meshwork.Platform;
 
 [assembly: SupportedOSPlatform("browser")]
 
@@ -47,7 +46,7 @@ internal static partial class Program
             var avatars = new AvaloniaAvatarManager(
                 customLoadBase64: () => JsGetStorageItem(AvatarStorageKey),
                 customSaveBase64: b64 => JsSetStorageItem(AvatarStorageKey, b64 ?? string.Empty));
-            var core = new Core(settings, new CrossPlatformService(), new BrowserWebRtcAdapter())
+            var core = new Core(settings, new BrowserWebRtcAdapter())
             {
                 AvatarManager = avatars
             };
